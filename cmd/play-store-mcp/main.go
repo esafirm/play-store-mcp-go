@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -20,33 +21,31 @@ const (
 	serverVersion = "1.0.0"
 )
 
-func main() {
-	// Configure logging strictly to stderr to keep stdout pure for MCP JSON-RPC
+func run(ctx context.Context, getenv func(string) string, errWriter io.Writer) error {
 	logLevel := slog.LevelInfo
-	if strings.EqualFold(os.Getenv("LOG_LEVEL"), "debug") {
+	if strings.EqualFold(getenv("LOG_LEVEL"), "debug") {
 		logLevel = slog.LevelDebug
 	}
 
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+	logger := slog.New(slog.NewTextHandler(errWriter, &slog.HandlerOptions{
 		Level: logLevel,
 	}))
-	slog.SetDefault(logger)
 
 	logger.Info("Starting Play Store MCP Server (Go)...", "version", serverVersion)
 
-	keyPath := os.Getenv("PLAY_STORE_SERVICE_ACCOUNT_KEY_PATH")
+	keyPath := getenv("PLAY_STORE_SERVICE_ACCOUNT_KEY_PATH")
 	if keyPath == "" {
 		logger.Error("PLAY_STORE_SERVICE_ACCOUNT_KEY_PATH environment variable is required")
-		fmt.Fprintln(os.Stderr, "Error: PLAY_STORE_SERVICE_ACCOUNT_KEY_PATH environment variable is required")
-		os.Exit(1)
+		fmt.Fprintln(errWriter, "Error: PLAY_STORE_SERVICE_ACCOUNT_KEY_PATH environment variable is required")
+		return errors.New("PLAY_STORE_SERVICE_ACCOUNT_KEY_PATH is required")
 	}
 
-	defaultTrack := os.Getenv("PLAY_STORE_DEFAULT_TRACK")
+	defaultTrack := getenv("PLAY_STORE_DEFAULT_TRACK")
 	if defaultTrack == "" {
 		defaultTrack = "internal"
 	}
 
-	appName := os.Getenv("PLAY_STORE_APPLICATION_NAME")
+	appName := getenv("PLAY_STORE_APPLICATION_NAME")
 	if appName == "" {
 		appName = "Play Store MCP Server"
 	}
@@ -63,14 +62,11 @@ func main() {
 		"applicationName", config.ApplicationName,
 	)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	// Initialize Google Play client
 	client, err := playstore.NewGooglePlayClient(ctx, config, logger)
 	if err != nil {
 		logger.Error("Failed to initialize Google Play client", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("failed to initialize client: %w", err)
 	}
 
 	// Initialize Play Store service and MCP server
@@ -86,8 +82,18 @@ func main() {
 	transport := &mcp.StdioTransport{}
 	if err := server.Run(ctx, transport); err != nil && !errors.Is(err, context.Canceled) {
 		logger.Error("Server terminated with error", "error", err)
-		os.Exit(1)
+		return err
 	}
 
 	logger.Info("Play Store MCP Server stopped gracefully")
+	return nil
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := run(ctx, os.Getenv, os.Stderr); err != nil {
+		os.Exit(1)
+	}
 }

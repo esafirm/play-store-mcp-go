@@ -105,6 +105,57 @@ func TestGetReleasesClientError(t *testing.T) {
 	}
 }
 
+func TestDeployAppDelegation(t *testing.T) {
+	mock := &mockClient{
+		deployResult: &PlayStoreDeploymentResult{
+			Success:      true,
+			DeploymentID: "dep-1",
+			PackageName:  "com.test",
+			Track:        "internal",
+			VersionCode:  1,
+			Message:      "ok",
+		},
+	}
+	service := NewService(mock, nil)
+	res, err := service.DeployApp(context.Background(), DeployRequest{
+		PackageName: "com.test",
+		Track:       "internal",
+		VersionCode: 1,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.Success || res.DeploymentID != "dep-1" {
+		t.Errorf("unexpected result: %+v", res)
+	}
+}
+
+func TestPromoteReleaseDelegation(t *testing.T) {
+	mock := &mockClient{
+		promoteResult: &PlayStoreDeploymentResult{
+			Success:      true,
+			DeploymentID: "promo-1",
+			PackageName:  "com.test",
+			Track:        "alpha",
+			VersionCode:  1,
+			Message:      "promoted",
+		},
+	}
+	service := NewService(mock, nil)
+	res, err := service.PromoteRelease(context.Background(), PromoteRequest{
+		PackageName: "com.test",
+		FromTrack:   "internal",
+		ToTrack:     "alpha",
+		VersionCode: 1,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.Success || res.DeploymentID != "promo-1" {
+		t.Errorf("unexpected result: %+v", res)
+	}
+}
+
 func TestFormatDeployResultSuccess(t *testing.T) {
 	service := NewService(&mockClient{}, nil)
 	res := &PlayStoreDeploymentResult{
@@ -165,5 +216,25 @@ func TestFormatPromoteResultSuccess(t *testing.T) {
 	}
 	if !strings.Contains(output, "To Track: alpha") {
 		t.Errorf("missing target track: %s", output)
+	}
+}
+
+func TestFormatPromoteResultFailure(t *testing.T) {
+	service := NewService(&mockClient{}, nil)
+	res := &PlayStoreDeploymentResult{
+		Success:     false,
+		PackageName: "com.example.app",
+		Track:       "alpha",
+		VersionCode: 42,
+		Message:     "Promotion failed: version not found",
+		Error:       errors.New("version 42 not found in internal track"),
+	}
+
+	output := service.FormatPromoteResult(res, "internal")
+	if !strings.Contains(output, "❌ Release Promotion Failed") {
+		t.Errorf("missing failure header in output: %s", output)
+	}
+	if !strings.Contains(output, "version 42 not found in internal track") {
+		t.Errorf("missing error details in output: %s", output)
 	}
 }

@@ -2,6 +2,7 @@ package mcp_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -11,7 +12,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-type mockClient struct{}
+type mockClient struct {
+	failDeploy  bool
+	failPromote bool
+}
 
 func (m *mockClient) GetReleases(ctx context.Context, packageName string) ([]playstore.PlayStoreRelease, error) {
 	return []playstore.PlayStoreRelease{
@@ -33,6 +37,16 @@ func (m *mockClient) GetReleases(ctx context.Context, packageName string) ([]pla
 }
 
 func (m *mockClient) DeployApp(ctx context.Context, req playstore.DeployRequest) (*playstore.PlayStoreDeploymentResult, error) {
+	if m.failDeploy {
+		return &playstore.PlayStoreDeploymentResult{
+			Success:     false,
+			PackageName: req.PackageName,
+			Track:       req.Track,
+			VersionCode: req.VersionCode,
+			Message:     "Upload rejected by Play Console",
+			Error:       errors.New("invalid signature"),
+		}, nil
+	}
 	return &playstore.PlayStoreDeploymentResult{
 		Success:      true,
 		DeploymentID: "deploy-12345",
@@ -44,6 +58,16 @@ func (m *mockClient) DeployApp(ctx context.Context, req playstore.DeployRequest)
 }
 
 func (m *mockClient) PromoteRelease(ctx context.Context, req playstore.PromoteRequest) (*playstore.PlayStoreDeploymentResult, error) {
+	if m.failPromote {
+		return &playstore.PlayStoreDeploymentResult{
+			Success:     false,
+			PackageName: req.PackageName,
+			Track:       req.ToTrack,
+			VersionCode: req.VersionCode,
+			Message:     "Version not found in source track",
+			Error:       errors.New("version not found"),
+		}, nil
+	}
 	return &playstore.PlayStoreDeploymentResult{
 		Success:      true,
 		DeploymentID: "promo-99999",
@@ -54,10 +78,14 @@ func (m *mockClient) PromoteRelease(ctx context.Context, req playstore.PromoteRe
 	}, nil
 }
 
-func setupTestSession(t *testing.T) (*mcp.ClientSession, func()) {
+func setupTestSession(t *testing.T, client playstore.Client) (*mcp.ClientSession, func()) {
 	t.Helper()
 
-	service := playstore.NewService(&mockClient{}, nil)
+	if client == nil {
+		client = &mockClient{}
+	}
+
+	service := playstore.NewService(client, nil)
 	server := playmcp.NewServer(service, playmcp.ServerConfig{
 		Name:         "test-play-store-mcp",
 		Version:      "1.0.0",
@@ -72,12 +100,12 @@ func setupTestSession(t *testing.T) (*mcp.ClientSession, func()) {
 		serverErrCh <- server.Run(ctx, serverTransport)
 	}()
 
-	client := mcp.NewClient(&mcp.Implementation{
+	clientMcp := mcp.NewClient(&mcp.Implementation{
 		Name:    "test-client",
 		Version: "1.0.0",
 	}, nil)
 
-	session, err := client.Connect(ctx, clientTransport, nil)
+	session, err := clientMcp.Connect(ctx, clientTransport, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("failed to connect client session: %v", err)
@@ -92,7 +120,7 @@ func setupTestSession(t *testing.T) (*mcp.ClientSession, func()) {
 }
 
 func TestListTools(t *testing.T) {
-	session, cleanup := setupTestSession(t)
+	session, cleanup := setupTestSession(t, nil)
 	defer cleanup()
 
 	ctx := context.Background()
@@ -115,7 +143,7 @@ func TestListTools(t *testing.T) {
 }
 
 func TestCallGetReleases(t *testing.T) {
-	session, cleanup := setupTestSession(t)
+	session, cleanup := setupTestSession(t, nil)
 	defer cleanup()
 
 	ctx := context.Background()
@@ -150,8 +178,28 @@ func TestCallGetReleases(t *testing.T) {
 	}
 }
 
+func TestCallGetReleasesEmptyPackageName(t *testing.T) {
+	session, cleanup := setupTestSession(t, nil)
+	defer cleanup()
+
+	ctx := context.Background()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "get_releases",
+		Arguments: map[string]any{
+			"packageName": "   ",
+		},
+	})
+	if err != nil {
+		t.Fatalf("failed to call get_releases: %v", err)
+	}
+
+	if !result.IsError {
+		t.Error("expected IsError = true for empty package name")
+	}
+}
+
 func TestCallDeployApp(t *testing.T) {
-	session, cleanup := setupTestSession(t)
+	session, cleanup := setupTestSession(t, nil)
 	defer cleanup()
 
 	ctx := context.Background()
@@ -186,8 +234,35 @@ func TestCallDeployApp(t *testing.T) {
 	}
 }
 
+func TestCallDeployAppFailure(t *testing.T) {
+	session, cleanup := setupTestSession(t, &mockClient{failDeploy: true})
+	defer cleanup()
+
+	ctx := context.Background()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "deploy_app",
+		Arguments: map[string]any{
+			"packageName": "com.example.testapp",
+			"apkPath":     "/path/to/app.apk",
+			"versionCode": 102,
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected call error: %v", err)
+	}
+
+	if !result.IsError {
+		t.Error("expected IsError = true for failed deploy")
+	}
+
+	textContent := result.Content[0].(*mcp.TextContent)
+	if !strings.Contains(textContent.Text, "❌ App Deployment Failed") {
+		t.Errorf("missing failure banner: %s", textContent.Text)
+	}
+}
+
 func TestCallPromoteRelease(t *testing.T) {
-	session, cleanup := setupTestSession(t)
+	session, cleanup := setupTestSession(t, nil)
 	defer cleanup()
 
 	ctx := context.Background()
@@ -218,5 +293,33 @@ func TestCallPromoteRelease(t *testing.T) {
 	}
 	if !strings.Contains(textContent.Text, "promo-99999") {
 		t.Errorf("missing promotion ID: %s", textContent.Text)
+	}
+}
+
+func TestCallPromoteReleaseFailure(t *testing.T) {
+	session, cleanup := setupTestSession(t, &mockClient{failPromote: true})
+	defer cleanup()
+
+	ctx := context.Background()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "promote_release",
+		Arguments: map[string]any{
+			"packageName": "com.example.testapp",
+			"fromTrack":   "internal",
+			"toTrack":     "alpha",
+			"versionCode": 100,
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected call error: %v", err)
+	}
+
+	if !result.IsError {
+		t.Error("expected IsError = true for failed promotion")
+	}
+
+	textContent := result.Content[0].(*mcp.TextContent)
+	if !strings.Contains(textContent.Text, "❌ Release Promotion Failed") {
+		t.Errorf("missing failure banner: %s", textContent.Text)
 	}
 }
