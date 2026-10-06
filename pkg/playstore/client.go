@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"strings"
 	"time"
 
 	"google.golang.org/api/androidpublisher/v3"
 	"google.golang.org/api/option"
+	"google.golang.org/api/playdeveloperreporting/v1beta1"
 )
 
 // Client defines the interface for interacting with the Google Play Console API.
@@ -18,13 +18,15 @@ type Client interface {
 	GetReleases(ctx context.Context, packageName string) ([]PlayStoreRelease, error)
 	DeployApp(ctx context.Context, req DeployRequest) (*PlayStoreDeploymentResult, error)
 	PromoteRelease(ctx context.Context, req PromoteRequest) (*PlayStoreDeploymentResult, error)
+	GetANRs(ctx context.Context, req GetANRsRequest) ([]PlayStoreANRIssue, error)
 }
 
-// GooglePlayClient implements the Client interface using google.golang.org/api/androidpublisher/v3.
+// GooglePlayClient implements the Client interface using Google Play APIs.
 type GooglePlayClient struct {
-	service *androidpublisher.Service
-	config  PlayStoreConfig
-	logger  *slog.Logger
+	service          *androidpublisher.Service
+	reportingService *playdeveloperreporting.Service
+	config           PlayStoreConfig
+	logger           *slog.Logger
 }
 
 // NewGooglePlayClient creates and initializes a GooglePlayClient.
@@ -39,15 +41,12 @@ func NewGooglePlayClient(ctx context.Context, config PlayStoreConfig, logger *sl
 		return nil, fmt.Errorf("service account key file not found: %s", config.ServiceAccountKeyPath)
 	}
 
-	// Extended timeout for large AAB/APK uploads (up to 10 minutes)
-	httpClient := &http.Client{
-		Timeout: 10 * time.Minute,
-	}
-
 	opts := []option.ClientOption{
 		option.WithCredentialsFile(config.ServiceAccountKeyPath),
-		option.WithScopes(androidpublisher.AndroidpublisherScope),
-		option.WithHTTPClient(httpClient),
+		option.WithScopes(
+			androidpublisher.AndroidpublisherScope,
+			playdeveloperreporting.PlaydeveloperreportingScope,
+		),
 	}
 
 	if config.ApplicationName != "" {
@@ -59,11 +58,17 @@ func NewGooglePlayClient(ctx context.Context, config PlayStoreConfig, logger *sl
 		return nil, fmt.Errorf("failed to initialize Google Play API client: %w", err)
 	}
 
+	reportingService, err := playdeveloperreporting.NewService(ctx, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize Google Play Reporting API client: %w", err)
+	}
+
 	logger.Info("Google Play Console API client initialized successfully")
 	return &GooglePlayClient{
-		service: service,
-		config:  config,
-		logger:  logger,
+		service:          service,
+		reportingService: reportingService,
+		config:           config,
+		logger:           logger,
 	}, nil
 }
 
@@ -183,12 +188,15 @@ func (c *GooglePlayClient) DeployApp(ctx context.Context, req DeployRequest) (*P
 	editID := edit.Id
 	c.logger.Debug("Created edit", "editId", editID)
 
-	// 2. Upload binary (.aab or .apk)
+	// 2. Upload binary (.aab or .apk) with extended timeout (up to 10 minutes)
+	uploadCtx, cancelUpload := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancelUpload()
+
 	isAAB := strings.HasSuffix(strings.ToLower(req.APKPath), ".aab")
 	if isAAB {
-		_, err = c.service.Edits.Bundles.Upload(req.PackageName, editID).Context(ctx).Media(file).Do()
+		_, err = c.service.Edits.Bundles.Upload(req.PackageName, editID).Context(uploadCtx).Media(file).Do()
 	} else {
-		_, err = c.service.Edits.Apks.Upload(req.PackageName, editID).Context(ctx).Media(file).Do()
+		_, err = c.service.Edits.Apks.Upload(req.PackageName, editID).Context(uploadCtx).Media(file).Do()
 	}
 
 	if err != nil {
@@ -388,4 +396,135 @@ func (c *GooglePlayClient) PromoteRelease(ctx context.Context, req PromoteReques
 		VersionCode:  req.VersionCode,
 		Message:      fmt.Sprintf("Successfully promoted from %s to %s", req.FromTrack, req.ToTrack),
 	}, nil
+}
+
+// GetANRs retrieves ANR error issues for a specific package name from Google Play Developer Reporting API.
+func (c *GooglePlayClient) GetANRs(ctx context.Context, req GetANRsRequest) ([]PlayStoreANRIssue, error) {
+	if c.reportingService == nil {
+		return nil, fmt.Errorf("reporting service is not initialized")
+	}
+
+	packageName := strings.TrimSpace(req.PackageName)
+	if packageName == "" {
+		return nil, fmt.Errorf("packageName is required")
+	}
+
+	parent := fmt.Sprintf("apps/%s", packageName)
+
+	filter := "errorIssueType = ANR"
+	if req.UserPerceivedOnly {
+		filter = "errorIssueType = ANR AND isUserPerceived"
+	}
+
+	pageSize := req.PageSize
+	if pageSize <= 0 {
+		pageSize = 5
+	} else if pageSize > 50 {
+		pageSize = 50
+	}
+
+	queryPageSize := pageSize
+	if req.ExcludeNonActionable {
+		queryPageSize = pageSize * 3
+		if queryPageSize > 50 {
+			queryPageSize = 50
+		}
+	}
+
+	orderBy := strings.TrimSpace(req.OrderBy)
+	if orderBy == "" {
+		orderBy = "errorReportCount desc"
+	}
+
+	c.logger.Debug("Fetching ANR error issues",
+		"packageName", packageName,
+		"filter", filter,
+		"orderBy", orderBy,
+		"pageSize", pageSize,
+		"excludeNonActionable", req.ExcludeNonActionable,
+	)
+
+	call := c.reportingService.Vitals.Errors.Issues.Search(parent).
+		Filter(filter).
+		OrderBy(orderBy).
+		PageSize(queryPageSize)
+
+	if req.IncludeSampleReport {
+		call = call.SampleErrorReportLimit(1)
+	}
+
+	resp, err := call.Context(ctx).Do()
+	if err != nil {
+		return nil, fmt.Errorf("failed to search ANR issues for %s: %w", packageName, err)
+	}
+
+	var issues []PlayStoreANRIssue
+	for _, issue := range resp.ErrorIssues {
+		var annotations []PlayStoreIssueAnnotation
+		isNonActionable := false
+		for _, a := range issue.Annotations {
+			annotations = append(annotations, PlayStoreIssueAnnotation{
+				Title:    a.Title,
+				Category: a.Category,
+				Body:     a.Body,
+			})
+			if strings.EqualFold(a.Title, "Main thread idle") {
+				isNonActionable = true
+			}
+		}
+
+		if req.ExcludeNonActionable && isNonActionable {
+			continue
+		}
+
+		parts := strings.Split(issue.Name, "/")
+		issueID := parts[len(parts)-1]
+
+		var distinctUsersPercent string
+		if issue.DistinctUsersPercent != nil {
+			distinctUsersPercent = issue.DistinctUsersPercent.Value
+		}
+
+		var firstVersion, lastVersion string
+		if issue.FirstAppVersion != nil {
+			firstVersion = fmt.Sprintf("%d", issue.FirstAppVersion.VersionCode)
+		}
+		if issue.LastAppVersion != nil {
+			lastVersion = fmt.Sprintf("%d", issue.LastAppVersion.VersionCode)
+		}
+
+		var sampleReportText string
+		if req.IncludeSampleReport {
+			repResp, repErr := c.reportingService.Vitals.Errors.Reports.Search(parent).
+				Filter(fmt.Sprintf("errorIssueId = %s", issueID)).
+				PageSize(1).
+				Context(ctx).
+				Do()
+			if repErr == nil && len(repResp.ErrorReports) > 0 {
+				sampleReportText = repResp.ErrorReports[0].ReportText
+			}
+		}
+
+		issues = append(issues, PlayStoreANRIssue{
+			IssueID:              issueID,
+			Name:                 issue.Name,
+			Type:                 issue.Type,
+			Cause:                issue.Cause,
+			Location:             issue.Location,
+			DistinctUsers:        issue.DistinctUsers,
+			DistinctUsersPercent: distinctUsersPercent,
+			ErrorReportCount:     issue.ErrorReportCount,
+			IssueURI:             issue.IssueUri,
+			FirstAppVersion:      firstVersion,
+			LastAppVersion:       lastVersion,
+			SampleErrorReport:    sampleReportText,
+			Annotations:          annotations,
+		})
+
+		if len(issues) >= int(pageSize) {
+			break
+		}
+	}
+
+	return issues, nil
 }

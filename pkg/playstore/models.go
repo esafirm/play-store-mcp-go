@@ -61,3 +61,47 @@ type ReleasesResponse struct {
 	Summary     ReleasesSummary    `json:"summary"`
 	LastUpdate  string             `json:"lastUpdate"`
 }
+
+// PlayStoreIssueAnnotation represents guidance or insight annotations for an error issue.
+type PlayStoreIssueAnnotation struct {
+	Title    string `json:"title,omitempty"`
+	Category string `json:"category,omitempty"`
+	Body     string `json:"body,omitempty"`
+}
+
+// PlayStoreANRIssue represents an Application Not Responding (ANR) error issue from Android Vitals.
+type PlayStoreANRIssue struct {
+	IssueID              string                     `json:"issueId"`
+	Name                 string                     `json:"name"`
+	Type                 string                     `json:"type"`
+	Cause                string                     `json:"cause"`
+	Location             string                     `json:"location"`
+	DistinctUsers        int64                      `json:"distinctUsers"`
+	DistinctUsersPercent string                     `json:"distinctUsersPercent,omitempty"`
+	ErrorReportCount     int64                      `json:"errorReportCount"`
+	IssueURI             string                     `json:"issueUri"`
+	FirstAppVersion      string                     `json:"firstAppVersion,omitempty"`
+	LastAppVersion       string                     `json:"lastAppVersion,omitempty"`
+	SampleErrorReport    string                     `json:"sampleErrorReport,omitempty"`
+	Annotations          []PlayStoreIssueAnnotation `json:"annotations,omitempty"`
+}
+
+// GetANRsRequest contains parameters for fetching ANR error issues.
+type GetANRsRequest struct {
+	PackageName          string `json:"packageName"`
+	PageSize             int64  `json:"pageSize,omitempty"`
+	UserPerceivedOnly    bool   `json:"userPerceivedOnly"`
+	ExcludeNonActionable bool   `json:"excludeNonActionable,omitempty"`
+	OrderBy              string `json:"orderBy,omitempty"`
+	IncludeSampleReport  bool   `json:"includeSampleReport,omitempty"`
+}
+
+// ANRsResponse is the formatted JSON response returned by the get_anrs tool.
+type ANRsResponse struct {
+	PackageName string              `json:"packageName"`
+	TotalIssues int                 `json:"totalIssues"`
+	Filter      string              `json:"filter"`
+	OrderBy     string              `json:"orderBy"`
+	Issues      []PlayStoreANRIssue `json:"issues"`
+	LastUpdate  string              `json:"lastUpdate"`
+}

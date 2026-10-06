@@ -15,6 +15,8 @@ type mockClient struct {
 	deployErr      error
 	promoteResult  *PlayStoreDeploymentResult
 	promoteErr     error
+	anrs           []PlayStoreANRIssue
+	anrsErr        error
 }
 
 func (m *mockClient) GetReleases(ctx context.Context, packageName string) ([]PlayStoreRelease, error) {
@@ -36,6 +38,13 @@ func (m *mockClient) PromoteRelease(ctx context.Context, req PromoteRequest) (*P
 		return nil, m.promoteErr
 	}
 	return m.promoteResult, nil
+}
+
+func (m *mockClient) GetANRs(ctx context.Context, req GetANRsRequest) ([]PlayStoreANRIssue, error) {
+	if m.anrsErr != nil {
+		return nil, m.anrsErr
+	}
+	return m.anrs, nil
 }
 
 func TestGetReleasesSuccess(t *testing.T) {
@@ -236,5 +245,79 @@ func TestFormatPromoteResultFailure(t *testing.T) {
 	}
 	if !strings.Contains(output, "version 42 not found in internal track") {
 		t.Errorf("missing error details in output: %s", output)
+	}
+}
+
+func TestGetANRsSuccess(t *testing.T) {
+	mock := &mockClient{
+		anrs: []PlayStoreANRIssue{
+			{
+				IssueID:          "issue-1",
+				Name:             "apps/com.example.app/issue-1",
+				Type:             "APPLICATION_NOT_RESPONDING",
+				Cause:            "Input dispatching timed out",
+				Location:         "MainActivity",
+				DistinctUsers:    50,
+				ErrorReportCount: 100,
+				IssueURI:         "https://play.google.com/console/...",
+			},
+		},
+	}
+
+	service := NewService(mock, nil)
+	jsonStr, err := service.GetANRs(context.Background(), GetANRsRequest{
+		PackageName:       "com.example.app",
+		PageSize:          5,
+		UserPerceivedOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var resp ANRsResponse
+	if err := json.Unmarshal([]byte(jsonStr), &resp); err != nil {
+		t.Fatalf("failed to unmarshal JSON: %v", err)
+	}
+
+	if resp.PackageName != "com.example.app" {
+		t.Errorf("expected package name com.example.app, got %s", resp.PackageName)
+	}
+	if resp.TotalIssues != 1 {
+		t.Errorf("expected 1 total issue, got %d", resp.TotalIssues)
+	}
+	if len(resp.Issues) != 1 {
+		t.Fatalf("expected 1 issue in list, got %d", len(resp.Issues))
+	}
+	if resp.Issues[0].IssueID != "issue-1" {
+		t.Errorf("expected issueId issue-1, got %s", resp.Issues[0].IssueID)
+	}
+	if !strings.Contains(resp.Filter, "isUserPerceived") {
+		t.Errorf("expected filter to contain isUserPerceived, got %s", resp.Filter)
+	}
+}
+
+func TestGetANRsValidation(t *testing.T) {
+	service := NewService(&mockClient{}, nil)
+	_, err := service.GetANRs(context.Background(), GetANRsRequest{
+		PackageName: "   ",
+	})
+	if err == nil {
+		t.Fatal("expected error for empty packageName, got nil")
+	}
+}
+
+func TestGetANRsClientError(t *testing.T) {
+	mock := &mockClient{
+		anrsErr: errors.New("Vitals API unavailable"),
+	}
+	service := NewService(mock, nil)
+	_, err := service.GetANRs(context.Background(), GetANRsRequest{
+		PackageName: "com.example.app",
+	})
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "Vitals API unavailable") {
+		t.Errorf("expected error message to contain Vitals API unavailable, got: %s", err.Error())
 	}
 }

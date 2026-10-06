@@ -1,3 +1,6 @@
+-include .env
+export
+
 .PHONY: all build test test-coverage lint clean run
 
 BINARY_NAME=bin/play-store-mcp

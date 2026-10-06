@@ -69,6 +69,62 @@ func (s *Service) GetReleases(ctx context.Context, packageName string) (string, 
 	return string(bytes), nil
 }
 
+// GetANRs fetches ANR error issues and returns a formatted JSON string summary.
+func (s *Service) GetANRs(ctx context.Context, req GetANRsRequest) (string, error) {
+	pkg := strings.TrimSpace(req.PackageName)
+	if pkg == "" {
+		return "", fmt.Errorf("packageName is required")
+	}
+	req.PackageName = pkg
+
+	if req.PageSize <= 0 {
+		req.PageSize = 5
+	} else if req.PageSize > 50 {
+		req.PageSize = 50
+	}
+
+	if strings.TrimSpace(req.OrderBy) == "" {
+		req.OrderBy = "errorReportCount desc"
+	}
+
+	s.logger.Debug("Fetching ANRs for package",
+		"packageName", req.PackageName,
+		"pageSize", req.PageSize,
+		"userPerceivedOnly", req.UserPerceivedOnly,
+		"excludeNonActionable", req.ExcludeNonActionable,
+		"orderBy", req.OrderBy,
+	)
+
+	issues, err := s.client.GetANRs(ctx, req)
+	if err != nil {
+		return "", fmt.Errorf("failed to get ANRs: %w", err)
+	}
+
+	filter := "errorIssueType = ANR"
+	if req.UserPerceivedOnly {
+		filter = "errorIssueType = ANR AND isUserPerceived"
+	}
+	if req.ExcludeNonActionable {
+		filter += " [excluding non-actionable/idle]"
+	}
+
+	response := ANRsResponse{
+		PackageName: req.PackageName,
+		TotalIssues: len(issues),
+		Filter:      filter,
+		OrderBy:     req.OrderBy,
+		Issues:      issues,
+		LastUpdate:  time.Now().UTC().Format(time.RFC3339),
+	}
+
+	bytes, err := json.MarshalIndent(response, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("failed to format ANRs JSON: %w", err)
+	}
+
+	return string(bytes), nil
+}
+
 // DeployApp executes application deployment via the underlying client.
 func (s *Service) DeployApp(ctx context.Context, req DeployRequest) (*PlayStoreDeploymentResult, error) {
 	s.logger.Info("Deploying app",

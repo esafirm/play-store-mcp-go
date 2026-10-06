@@ -33,6 +33,16 @@ type GetReleasesInput struct {
 	PackageName string `json:"packageName" jsonschema:"Package name of the app (e.g. com.example.myapp)"`
 }
 
+// GetANRsInput defines the parameters for the get_anrs tool.
+type GetANRsInput struct {
+	PackageName          string `json:"packageName" jsonschema:"Package name of the app (e.g. com.example.myapp)"`
+	PageSize             int64  `json:"pageSize,omitempty" jsonschema:"Number of ANRs to fetch (default: 5, max: 50)"`
+	UserPerceivedOnly    *bool  `json:"userPerceivedOnly,omitempty" jsonschema:"Whether to return only user-perceived ANRs (default: true)"`
+	ExcludeNonActionable *bool  `json:"excludeNonActionable,omitempty" jsonschema:"Whether to exclude non-actionable ANRs such as 'Main thread idle' (default: false)"`
+	OrderBy              string `json:"orderBy,omitempty" jsonschema:"Ordering criteria: 'errorReportCount desc' or 'distinctUsers desc' (default: 'errorReportCount desc')"`
+	IncludeSampleReport  bool   `json:"includeSampleReport,omitempty" jsonschema:"Whether to include a sample report and stack trace snippet for each ANR (default: false)"`
+}
+
 // RegisterTools registers all Play Store tools to the given MCP server.
 func RegisterTools(server *mcp.Server, service *playstore.Service, defaultTrack string, logger *slog.Logger) {
 	if logger == nil {
@@ -167,7 +177,7 @@ func RegisterTools(server *mcp.Server, service *playstore.Service, defaultTrack 
 					&mcp.TextContent{Text: fmt.Sprintf("Error fetching releases: %s", err)},
 				},
 				IsError: true,
-			}, nil, err
+			}, nil, nil
 		}
 
 		return &mcp.CallToolResult{
@@ -177,5 +187,72 @@ func RegisterTools(server *mcp.Server, service *playstore.Service, defaultTrack 
 		}, nil, nil
 	})
 
-	logger.Info("Play Store tools registered successfully: deploy_app, promote_release, get_releases")
+	// 4. get_anrs
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "get_anrs",
+		Description: "Get top Application Not Responding (ANR) error issues for a specific package from Android Vitals / Google Play Console",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, input GetANRsInput) (*mcp.CallToolResult, any, error) {
+		pkg := strings.TrimSpace(input.PackageName)
+		if pkg == "" {
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{
+					&mcp.TextContent{Text: "Error: packageName is required"},
+				},
+				IsError: true,
+			}, nil, nil
+		}
+
+		userPerceived := true
+		if input.UserPerceivedOnly != nil {
+			userPerceived = *input.UserPerceivedOnly
+		}
+
+		excludeNonActionable := false
+		if input.ExcludeNonActionable != nil {
+			excludeNonActionable = *input.ExcludeNonActionable
+		}
+
+		pageSize := input.PageSize
+		if pageSize <= 0 {
+			pageSize = 5
+		}
+
+		orderBy := strings.TrimSpace(input.OrderBy)
+		if orderBy == "" {
+			orderBy = "errorReportCount desc"
+		}
+
+		logger.Info("Tool get_anrs called",
+			"packageName", pkg,
+			"pageSize", pageSize,
+			"userPerceivedOnly", userPerceived,
+			"excludeNonActionable", excludeNonActionable,
+			"orderBy", orderBy,
+		)
+
+		anrsJSON, err := service.GetANRs(ctx, playstore.GetANRsRequest{
+			PackageName:          pkg,
+			PageSize:             pageSize,
+			UserPerceivedOnly:    userPerceived,
+			ExcludeNonActionable: excludeNonActionable,
+			OrderBy:              orderBy,
+			IncludeSampleReport:  input.IncludeSampleReport,
+		})
+		if err != nil {
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{
+					&mcp.TextContent{Text: fmt.Sprintf("Error fetching ANRs: %s", err)},
+				},
+				IsError: true,
+			}, nil, nil
+		}
+
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{
+				&mcp.TextContent{Text: anrsJSON},
+			},
+		}, nil, nil
+	})
+
+	logger.Info("Play Store tools registered successfully: deploy_app, promote_release, get_releases, get_anrs")
 }

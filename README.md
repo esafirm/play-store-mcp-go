@@ -39,16 +39,29 @@ Gets the current status and deployment summary of app releases for a specific pa
 **Parameters:**
 - `packageName` (string, required): App package name (e.g., `com.example.myapp`).
 
+### 4. `get_anrs`
+Gets top Application Not Responding (ANR) error issues for a specific package from Android Vitals.
+
+**Parameters:**
+- `packageName` (string, required): App package name (e.g., `com.example.myapp`).
+- `pageSize` (integer, optional, default: 5): Number of ANRs to return (1-50).
+- `userPerceivedOnly` (boolean, optional, default: true): Return only user-perceived ANRs.
+- `excludeNonActionable` (boolean, optional, default: false): Exclude non-actionable ANRs such as "Main thread idle" (`nativePollOnce`).
+- `orderBy` (string, optional, default: `errorReportCount desc`): Order by `errorReportCount desc` or `distinctUsers desc`.
+- `includeSampleReport` (boolean, optional, default: false): Include a sample report / stack trace snippet for each ANR.
+
 ---
 
 ## Setup Guide
 
 ### 1. Google Cloud and Play Console Setup
 
-#### Step 1: Enable Google Play Android Developer API
+#### Step 1: Enable Google Play APIs
 1. Navigate to the [Google Cloud Console](https://console.cloud.google.com/).
 2. Select your project.
-3. Go to **APIs & Services** → **Library**, search for **Google Play Android Developer API**, and enable it.
+3. Go to **APIs & Services** → **Library**, search for and enable:
+   - **Google Play Android Developer API** (for app deployment & releases)
+   - **Google Play Developer Reporting API** (for Android Vitals, ANRs, & crashes)
 
 #### Step 2: Create a Service Account & Download Key
 1. In Google Cloud Console, go to **IAM & Admin** → **Service Accounts**.
@@ -62,7 +75,9 @@ Gets the current status and deployment summary of app releases for a specific pa
 2. Navigate to **Users & Permissions** → **Invite new users**.
 3. Enter the email address of the service account created above.
 4. Under **App permissions**, select the apps the service account should manage.
-5. Under **Account permissions**, ensure permissions under **Releases** are enabled (e.g., create and publish releases).
+5. Under **Account permissions**, ensure:
+   - **Releases**: permissions to create and publish releases.
+   - **View app information (read-only)**: enabled to access Android Vitals reports and ANRs.
 
 ---
 

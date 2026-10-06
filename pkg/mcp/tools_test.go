@@ -15,6 +15,7 @@ import (
 type mockClient struct {
 	failDeploy  bool
 	failPromote bool
+	failANRs    bool
 }
 
 func (m *mockClient) GetReleases(ctx context.Context, packageName string) ([]playstore.PlayStoreRelease, error) {
@@ -78,6 +79,24 @@ func (m *mockClient) PromoteRelease(ctx context.Context, req playstore.PromoteRe
 	}, nil
 }
 
+func (m *mockClient) GetANRs(ctx context.Context, req playstore.GetANRsRequest) ([]playstore.PlayStoreANRIssue, error) {
+	if m.failANRs {
+		return nil, errors.New("failed to fetch ANRs from Vitals API")
+	}
+	return []playstore.PlayStoreANRIssue{
+		{
+			IssueID:          "anr-1",
+			Name:             "apps/" + req.PackageName + "/anr-1",
+			Type:             "APPLICATION_NOT_RESPONDING",
+			Cause:            "Input dispatching timed out",
+			Location:         "com.example.MainActivity",
+			DistinctUsers:    120,
+			ErrorReportCount: 150,
+			IssueURI:         "https://play.google.com/console/vitals/anr-1",
+		},
+	}, nil
+}
+
 func setupTestSession(t *testing.T, client playstore.Client) (*mcp.ClientSession, func()) {
 	t.Helper()
 
@@ -134,7 +153,7 @@ func TestListTools(t *testing.T) {
 		toolMap[tool.Name] = true
 	}
 
-	expectedTools := []string{"deploy_app", "promote_release", "get_releases"}
+	expectedTools := []string{"deploy_app", "promote_release", "get_releases", "get_anrs"}
 	for _, name := range expectedTools {
 		if !toolMap[name] {
 			t.Errorf("expected tool %s not found in server tools list", name)
@@ -321,5 +340,91 @@ func TestCallPromoteReleaseFailure(t *testing.T) {
 	textContent := result.Content[0].(*mcp.TextContent)
 	if !strings.Contains(textContent.Text, "❌ Release Promotion Failed") {
 		t.Errorf("missing failure banner: %s", textContent.Text)
+	}
+}
+
+func TestCallGetANRs(t *testing.T) {
+	session, cleanup := setupTestSession(t, nil)
+	defer cleanup()
+
+	ctx := context.Background()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "get_anrs",
+		Arguments: map[string]any{
+			"packageName":       "com.example.testapp",
+			"pageSize":          5,
+			"userPerceivedOnly": true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("failed to call get_anrs: %v", err)
+	}
+
+	if result.IsError {
+		t.Fatalf("expected success, got error result")
+	}
+
+	if len(result.Content) == 0 {
+		t.Fatal("expected content in result, got empty")
+	}
+
+	textContent, ok := result.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("expected TextContent, got %T", result.Content[0])
+	}
+
+	if !strings.Contains(textContent.Text, "com.example.testapp") {
+		t.Errorf("expected output to contain packageName, got: %s", textContent.Text)
+	}
+	if !strings.Contains(textContent.Text, `"totalIssues": 1`) {
+		t.Errorf("expected output to contain totalIssues: 1, got: %s", textContent.Text)
+	}
+	if !strings.Contains(textContent.Text, "anr-1") {
+		t.Errorf("expected output to contain issueId anr-1, got: %s", textContent.Text)
+	}
+}
+
+func TestCallGetANRsEmptyPackageName(t *testing.T) {
+	session, cleanup := setupTestSession(t, nil)
+	defer cleanup()
+
+	ctx := context.Background()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "get_anrs",
+		Arguments: map[string]any{
+			"packageName": "   ",
+		},
+	})
+	if err != nil {
+		t.Fatalf("failed to call get_anrs: %v", err)
+	}
+
+	if !result.IsError {
+		t.Error("expected IsError = true for empty package name")
+	}
+}
+
+func TestCallGetANRsFailure(t *testing.T) {
+	session, cleanup := setupTestSession(t, &mockClient{failANRs: true})
+	defer cleanup()
+
+	ctx := context.Background()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "get_anrs",
+		Arguments: map[string]any{
+			"packageName": "com.example.testapp",
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected call error: %v", err)
+	}
+
+	if !result.IsError {
+		t.Error("expected IsError = true for failed ANR fetch")
+	}
+
+	textContent := result.Content[0].(*mcp.TextContent)
+	if !strings.Contains(textContent.Text, "Error fetching ANRs") {
+		t.Errorf("missing error text in output: %s", textContent.Text)
 	}
 }
