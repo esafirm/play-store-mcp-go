@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"google.golang.org/api/androidpublisher/v3"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 	"google.golang.org/api/playdeveloperreporting/v1beta1"
 )
@@ -194,9 +195,15 @@ func (c *GooglePlayClient) DeployApp(ctx context.Context, req DeployRequest) (*P
 
 	isAAB := strings.HasSuffix(strings.ToLower(req.APKPath), ".aab")
 	if isAAB {
-		_, err = c.service.Edits.Bundles.Upload(req.PackageName, editID).Context(uploadCtx).Media(file).Do()
+		_, err = c.service.Edits.Bundles.Upload(req.PackageName, editID).
+			Context(uploadCtx).
+			Media(file, googleapi.ContentType("application/octet-stream")).
+			Do()
 	} else {
-		_, err = c.service.Edits.Apks.Upload(req.PackageName, editID).Context(uploadCtx).Media(file).Do()
+		_, err = c.service.Edits.Apks.Upload(req.PackageName, editID).
+			Context(uploadCtx).
+			Media(file, googleapi.ContentType("application/vnd.android.package-archive")).
+			Do()
 	}
 
 	if err != nil {
@@ -254,15 +261,30 @@ func (c *GooglePlayClient) DeployApp(ctx context.Context, req DeployRequest) (*P
 
 	// 5. Commit the edit
 	if _, err := c.service.Edits.Commit(req.PackageName, editID).Context(ctx).Do(); err != nil {
-		return &PlayStoreDeploymentResult{
-			Success:      false,
-			DeploymentID: editID,
-			PackageName:  req.PackageName,
-			Track:        req.Track,
-			VersionCode:  req.VersionCode,
-			Message:      fmt.Sprintf("Commit failed: %s", err),
-			Error:        err,
-		}, nil
+		if strings.Contains(err.Error(), "changesNotSentForReview") {
+			c.logger.Info("Retrying commit with ChangesNotSentForReview=true", "packageName", req.PackageName, "editID", editID)
+			if _, retryErr := c.service.Edits.Commit(req.PackageName, editID).ChangesNotSentForReview(true).Context(ctx).Do(); retryErr != nil {
+				return &PlayStoreDeploymentResult{
+					Success:      false,
+					DeploymentID: editID,
+					PackageName:  req.PackageName,
+					Track:        req.Track,
+					VersionCode:  req.VersionCode,
+					Message:      fmt.Sprintf("Commit failed (retry with ChangesNotSentForReview): %s", retryErr),
+					Error:        retryErr,
+				}, nil
+			}
+		} else {
+			return &PlayStoreDeploymentResult{
+				Success:      false,
+				DeploymentID: editID,
+				PackageName:  req.PackageName,
+				Track:        req.Track,
+				VersionCode:  req.VersionCode,
+				Message:      fmt.Sprintf("Commit failed: %s", err),
+				Error:        err,
+			}, nil
+		}
 	}
 
 	c.logger.Info("Successfully deployed app",
@@ -370,15 +392,30 @@ func (c *GooglePlayClient) PromoteRelease(ctx context.Context, req PromoteReques
 
 	// 4. Commit edit
 	if _, err := c.service.Edits.Commit(req.PackageName, editID).Context(ctx).Do(); err != nil {
-		return &PlayStoreDeploymentResult{
-			Success:      false,
-			DeploymentID: editID,
-			PackageName:  req.PackageName,
-			Track:        req.ToTrack,
-			VersionCode:  req.VersionCode,
-			Message:      fmt.Sprintf("Commit failed: %s", err),
-			Error:        err,
-		}, nil
+		if strings.Contains(err.Error(), "changesNotSentForReview") {
+			c.logger.Info("Retrying commit with ChangesNotSentForReview=true", "packageName", req.PackageName, "editID", editID)
+			if _, retryErr := c.service.Edits.Commit(req.PackageName, editID).ChangesNotSentForReview(true).Context(ctx).Do(); retryErr != nil {
+				return &PlayStoreDeploymentResult{
+					Success:      false,
+					DeploymentID: editID,
+					PackageName:  req.PackageName,
+					Track:        req.ToTrack,
+					VersionCode:  req.VersionCode,
+					Message:      fmt.Sprintf("Commit failed (retry with ChangesNotSentForReview): %s", retryErr),
+					Error:        retryErr,
+				}, nil
+			}
+		} else {
+			return &PlayStoreDeploymentResult{
+				Success:      false,
+				DeploymentID: editID,
+				PackageName:  req.PackageName,
+				Track:        req.ToTrack,
+				VersionCode:  req.VersionCode,
+				Message:      fmt.Sprintf("Commit failed: %s", err),
+				Error:        err,
+			}, nil
+		}
 	}
 
 	c.logger.Info("Successfully promoted release",
