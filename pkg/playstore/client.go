@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 	"google.golang.org/api/playdeveloperreporting/v1beta1"
+	htransport "google.golang.org/api/transport/http"
 )
 
 // Client defines the interface for interacting with the Google Play Console API.
@@ -26,6 +28,7 @@ type Client interface {
 type GooglePlayClient struct {
 	service          *androidpublisher.Service
 	reportingService *playdeveloperreporting.Service
+	httpClient       *http.Client // authorized client for raw Reporting API calls
 	config           PlayStoreConfig
 	logger           *slog.Logger
 }
@@ -64,10 +67,16 @@ func NewGooglePlayClient(ctx context.Context, config PlayStoreConfig, logger *sl
 		return nil, fmt.Errorf("failed to initialize Google Play Reporting API client: %w", err)
 	}
 
+	httpClient, _, err := htransport.NewClient(ctx, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize Reporting API HTTP client: %w", err)
+	}
+
 	logger.Info("Google Play Console API client initialized successfully")
 	return &GooglePlayClient{
 		service:          service,
 		reportingService: reportingService,
+		httpClient:       httpClient,
 		config:           config,
 		logger:           logger,
 	}, nil

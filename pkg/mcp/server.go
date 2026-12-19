@@ -12,6 +12,8 @@ type ServerConfig struct {
 	Name         string
 	Version      string
 	DefaultTrack string
+	// Console, when set, also registers the Play Console tools (tracks, reviews, vitals, listing, monetization).
+	Console playstore.ConsoleClient
 }
 
 // NewServer initializes a new MCP Server and registers all Play Store tools.
@@ -38,6 +40,9 @@ func NewServer(service *playstore.Service, cfg ServerConfig, logger *slog.Logger
 	)
 
 	RegisterTools(server, service, cfg.DefaultTrack, logger)
+	if cfg.Console != nil {
+		RegisterConsoleTools(server, cfg.Console, logger)
+	}
 
 	return server
 }

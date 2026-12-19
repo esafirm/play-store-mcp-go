@@ -75,6 +75,7 @@ func run(ctx context.Context, getenv func(string) string, errWriter io.Writer) e
 		Name:         serverName,
 		Version:      serverVersion,
 		DefaultTrack: defaultTrack,
+		Console:      client,
 	}, logger)
 
 	logger.Info("Connecting server to STDIO transport - ready to process MCP requests")

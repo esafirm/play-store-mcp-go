@@ -50,6 +50,33 @@ Gets top Application Not Responding (ANR) error issues for a specific package fr
 - `orderBy` (string, optional, default: `errorReportCount desc`): Order by `errorReportCount desc` or `distinctUsers desc`.
 - `includeSampleReport` (boolean, optional, default: false): Include a sample report / stack trace snippet for each ANR.
 
+### Play Console tools
+
+Tools marked ✏️ commit to Play right away. Store listing changes can go to review.
+
+**Releases & rollout**
+- `list_tracks`: every track with version codes, status, rollout fraction, release notes and country targeting.
+- ✏️ `update_rollout`: `action` is `set` (needs `userFraction`, e.g. `0.2`), `halt`, `resume` or `complete`. `track` defaults to `production`.
+- ✏️ `update_release_notes`: replace notes for the languages you pass. Other languages are kept.
+- `get_testers` / ✏️ `set_testers`: Google Groups allowed to test a track. `set_testers` replaces the whole list.
+
+**Reviews**
+- `list_reviews`: rating, text, device, app version and developer reply. Filters: `minStars`, `maxStars`, `unrepliedOnly`, `translationLanguage`. Play only serves reviews with text from the last 7 days.
+- ✏️ `reply_to_review`: post or replace the public reply (max 350 characters).
+
+**Vitals & stats**
+- `get_vitals_metrics`: daily `crashRate`, `anrRate`, `slowStartRate`, `slowRenderingRate`, `excessiveWakeupRate`, `stuckBackgroundWakelockRate`, `lmkRate` or `errorCount`, for the last `days` Play has data for. Optional `dimensions` (e.g. `versionCode`, `apiLevel`, `deviceModel`, `countryCode`) and `filter` (e.g. `versionCode = 1234`).
+- `search_error_issues`: top `CRASH`, `ANR` or `NON_FATAL` clusters, optionally for one `versionCode`.
+
+**Store listing**
+- `get_store_listings`: contact details, default language and localized title and descriptions.
+- ✏️ `update_store_listing`: patch title (30), short description (80), full description (4000) or video for one language.
+- `list_listing_images` / ✏️ `upload_listing_image`: screenshots, icon, feature graphic and TV banner. `replaceExisting` clears that image type first.
+
+**Monetization (read-only)**
+- `list_subscriptions`: subscriptions with base plans, offers and regional prices.
+- `list_one_time_products`: in-app products with purchase options and prices.
+
 ---
 
 ## Setup Guide
@@ -78,6 +105,10 @@ Gets top Application Not Responding (ANR) error issues for a specific package fr
 5. Under **Account permissions**, ensure:
    - **Releases**: permissions to create and publish releases.
    - **View app information (read-only)**: enabled to access Android Vitals reports and ANRs.
+   - **Reply to reviews**: for `reply_to_review`.
+   - **Manage store presence**: for store listing and image updates.
+   - **View financial data**: for subscription and one-time product listing.
+   - **Manage testing tracks and edit tester lists**: for `set_testers`.
 
 ---
 
