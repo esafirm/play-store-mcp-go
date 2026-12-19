@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/api/androidpublisher/v3"
@@ -29,6 +30,7 @@ type GooglePlayClient struct {
 	service          *androidpublisher.Service
 	reportingService *playdeveloperreporting.Service
 	httpClient       *http.Client // authorized client for raw Reporting API calls
+	editMu           sync.Mutex   // Play keeps one open edit per app and account, so edits run one at a time
 	config           PlayStoreConfig
 	logger           *slog.Logger
 }
@@ -84,6 +86,8 @@ func NewGooglePlayClient(ctx context.Context, config PlayStoreConfig, logger *sl
 
 // GetReleases retrieves all track releases for a specific package name.
 func (c *GooglePlayClient) GetReleases(ctx context.Context, packageName string) ([]PlayStoreRelease, error) {
+	c.editMu.Lock()
+	defer c.editMu.Unlock()
 	c.logger.Debug("Fetching releases for package", "packageName", packageName)
 
 	edit, err := c.service.Edits.Insert(packageName, nil).Context(ctx).Do()
@@ -151,6 +155,8 @@ func (c *GooglePlayClient) GetReleases(ctx context.Context, packageName string) 
 
 // DeployApp uploads a binary (APK or AAB), updates the track, and commits the edit.
 func (c *GooglePlayClient) DeployApp(ctx context.Context, req DeployRequest) (*PlayStoreDeploymentResult, error) {
+	c.editMu.Lock()
+	defer c.editMu.Unlock()
 	c.logger.Info("Deploying app",
 		"packageName", req.PackageName,
 		"track", req.Track,
@@ -314,6 +320,8 @@ func (c *GooglePlayClient) DeployApp(ctx context.Context, req DeployRequest) (*P
 
 // PromoteRelease promotes an existing version code from one track to another.
 func (c *GooglePlayClient) PromoteRelease(ctx context.Context, req PromoteRequest) (*PlayStoreDeploymentResult, error) {
+	c.editMu.Lock()
+	defer c.editMu.Unlock()
 	c.logger.Info("Promoting release",
 		"packageName", req.PackageName,
 		"versionCode", req.VersionCode,

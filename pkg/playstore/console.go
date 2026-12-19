@@ -185,6 +185,10 @@ const reportingEndpoint = "https://playdeveloperreporting.googleapis.com/v1beta1
 // withEdit runs fn inside a fresh edit. When commit is true the edit is committed,
 // retrying with changesNotSentForReview if Play asks for it. Otherwise it is deleted.
 func (c *GooglePlayClient) withEdit(ctx context.Context, packageName string, commit bool, fn func(editID string) error) error {
+	// A newer edit from the same account deletes an open one, so parallel calls would break each other.
+	c.editMu.Lock()
+	defer c.editMu.Unlock()
+
 	edit, err := c.service.Edits.Insert(packageName, nil).Context(ctx).Do()
 	if err != nil {
 		return fmt.Errorf("failed to create edit for %s: %w", packageName, err)
