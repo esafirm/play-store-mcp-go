@@ -71,6 +71,7 @@ func TestConsoleToolsRegistered(t *testing.T) {
 		"list_reviews", "reply_to_review", "get_vitals_metrics", "search_error_issues",
 		"get_store_listings", "update_store_listing", "list_listing_images", "upload_listing_image",
 		"list_subscriptions", "list_one_time_products", "deploy_app",
+		"list_apps", "upload_symbol_file", "update_app_details", "update_data_safety", "create_track",
 	} {
 		if names[name] == nil {
 			t.Errorf("tool %s not registered", name)
@@ -155,5 +156,32 @@ func TestSearchErrorIssuesRejectsUnknownType(t *testing.T) {
 	text, isErr := callText(t, session, "search_error_issues", map[string]any{"packageName": "com.example.app", "errorType": "oops"})
 	if !isErr || !strings.Contains(text, "CRASH, ANR or NON_FATAL") {
 		t.Errorf("expected errorType error, got %q", text)
+	}
+}
+
+func TestUpdateRolloutValidateOnlySaysNothingPublished(t *testing.T) {
+	console := &mockConsole{}
+	session := setupConsoleSession(t, console)
+	text, isErr := callText(t, session, "update_rollout", map[string]any{
+		"packageName": "com.example.app", "versionCode": 11, "action": "halt", "validateOnly": true,
+	})
+	if isErr || !console.rollout.ValidateOnly || !strings.Contains(text, "Nothing was published") {
+		t.Errorf("unexpected result %q for request %+v", text, console.rollout)
+	}
+}
+
+func TestSetupToolsValidateInput(t *testing.T) {
+	session := setupConsoleSession(t, &mockConsole{})
+	for tool, tc := range map[string]struct {
+		args map[string]any
+		want string
+	}{
+		"update_app_details": {map[string]any{"packageName": "com.example.app"}, "nothing to update"},
+		"upload_symbol_file": {map[string]any{"packageName": "com.example.app", "versionCode": 0, "filePath": "/tmp/mapping.txt"}, "versionCode required"},
+	} {
+		text, isErr := callText(t, session, tool, tc.args)
+		if !isErr || !strings.Contains(text, tc.want) {
+			t.Errorf("%s: expected %q, got %q", tool, tc.want, text)
+		}
 	}
 }

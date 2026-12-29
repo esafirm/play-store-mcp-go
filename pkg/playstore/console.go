@@ -3,6 +3,7 @@ package playstore
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 
 	"google.golang.org/api/androidpublisher/v3"
 	"google.golang.org/api/googleapi"
+	"google.golang.org/api/playdeveloperreporting/v1beta1"
 )
 
 // ConsoleClient covers the Play Console areas beyond deploy/promote:
@@ -39,6 +41,12 @@ type ConsoleClient interface {
 
 	ListSubscriptions(ctx context.Context, packageName string, showArchived bool) ([]*androidpublisher.Subscription, error)
 	ListOneTimeProducts(ctx context.Context, packageName string) ([]*androidpublisher.OneTimeProduct, error)
+
+	ListApps(ctx context.Context) ([]AccessibleApp, error)
+	UploadSymbolFile(ctx context.Context, packageName string, versionCode int64, path string) (*androidpublisher.DeobfuscationFile, error)
+	UpdateAppDetails(ctx context.Context, packageName string, details *androidpublisher.AppDetails) (*androidpublisher.AppDetails, error)
+	UpdateDataSafety(ctx context.Context, packageName, csvPath string) error
+	CreateTrack(ctx context.Context, packageName, track string) (*androidpublisher.Track, error)
 }
 
 // RolloutRequest changes the rollout state of a release already on a track.
@@ -48,6 +56,7 @@ type RolloutRequest struct {
 	VersionCode  int64
 	Action       string  // set, halt, resume, complete
 	UserFraction float64 // for set (required) and resume (optional), 0 < f < 1
+	ValidateOnly bool    // check with Play, publish nothing
 }
 
 // ReleaseNotesRequest replaces release notes of a release on a track, per language.
@@ -207,16 +216,42 @@ func (c *GooglePlayClient) withEdit(ctx context.Context, packageName string, com
 		return nil
 	}
 
-	if _, err := c.service.Edits.Commit(packageName, editID).Context(ctx).Do(); err != nil {
-		if !strings.Contains(err.Error(), "changesNotSentForReview") {
-			return fmt.Errorf("commit failed: %w", err)
+	return c.finishEdit(ctx, packageName, editID, false)
+}
+
+// finishEdit commits the edit, or with validateOnly just asks Play to check it.
+// Play can refuse changes it will not send to review by itself. Commit retries those with
+// changesNotSentForReview, so validation counts them as fine.
+func (c *GooglePlayClient) finishEdit(ctx context.Context, packageName, editID string, validateOnly bool) error {
+	if validateOnly {
+		_, err := c.service.Edits.Validate(packageName, editID).Context(ctx).Do()
+		if err != nil && !strings.Contains(err.Error(), "changesNotSentForReview") {
+			return fmt.Errorf("validation failed: %w", err)
 		}
-		c.logger.Info("Retrying commit with ChangesNotSentForReview=true", "packageName", packageName, "editID", editID)
-		if _, err := c.service.Edits.Commit(packageName, editID).ChangesNotSentForReview(true).Context(ctx).Do(); err != nil {
-			return fmt.Errorf("commit failed (retry with ChangesNotSentForReview): %w", err)
-		}
+		return nil
+	}
+
+	_, err := c.service.Edits.Commit(packageName, editID).Context(ctx).Do()
+	if err == nil {
+		return nil
+	}
+	if !strings.Contains(err.Error(), "changesNotSentForReview") {
+		return fmt.Errorf("commit failed: %w", err)
+	}
+	c.logger.Info("Retrying commit with ChangesNotSentForReview=true", "packageName", packageName, "editID", editID)
+	if _, err := c.service.Edits.Commit(packageName, editID).ChangesNotSentForReview(true).Context(ctx).Do(); err != nil {
+		return fmt.Errorf("commit failed (retry with ChangesNotSentForReview): %w", err)
 	}
 	return nil
+}
+
+// discardEdit deletes an uncommitted edit, even when ctx was cancelled.
+func (c *GooglePlayClient) discardEdit(ctx context.Context, packageName, editID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := c.service.Edits.Delete(packageName, editID).Context(ctx).Do(); err != nil {
+		c.logger.Warn("Failed to delete edit", "editId", editID, "error", err)
+	}
 }
 
 // ListTracks returns every track with its full releases (notes, fractions, country targeting).
@@ -236,7 +271,7 @@ func (c *GooglePlayClient) ListTracks(ctx context.Context, packageName string) (
 // UpdateRollout changes the rollout state of one release and commits it.
 func (c *GooglePlayClient) UpdateRollout(ctx context.Context, req RolloutRequest) (*androidpublisher.Track, error) {
 	var updated *androidpublisher.Track
-	err := c.withEdit(ctx, req.PackageName, true, func(editID string) error {
+	err := c.withEdit(ctx, req.PackageName, !req.ValidateOnly, func(editID string) error {
 		track, err := c.service.Edits.Tracks.Get(req.PackageName, editID, req.Track).Context(ctx).Do()
 		if err != nil {
 			return fmt.Errorf("failed to get track %s: %w", req.Track, err)
@@ -247,6 +282,9 @@ func (c *GooglePlayClient) UpdateRollout(ctx context.Context, req RolloutRequest
 		updated, err = c.service.Edits.Tracks.Update(req.PackageName, editID, req.Track, track).Context(ctx).Do()
 		if err != nil {
 			return fmt.Errorf("failed to update track %s: %w", req.Track, err)
+		}
+		if req.ValidateOnly {
+			return c.finishEdit(ctx, req.PackageName, editID, true)
 		}
 		return nil
 	})
@@ -819,4 +857,125 @@ func (c *GooglePlayClient) ListOneTimeProducts(ctx context.Context, packageName 
 		return nil, fmt.Errorf("failed to list one-time products: %w", err)
 	}
 	return products, nil
+}
+
+// AccessibleApp is an app the service account can reach.
+type AccessibleApp struct {
+	PackageName string `json:"packageName"`
+	DisplayName string `json:"displayName"`
+}
+
+// ListApps returns every app the service account can reach.
+func (c *GooglePlayClient) ListApps(ctx context.Context) ([]AccessibleApp, error) {
+	if c.reportingService == nil {
+		return nil, fmt.Errorf("reporting service is not initialized")
+	}
+	apps := []AccessibleApp{}
+	err := c.reportingService.Apps.Search().PageSize(1000).
+		Pages(ctx, func(resp *playdeveloperreporting.GooglePlayDeveloperReportingV1beta1SearchAccessibleAppsResponse) error {
+			for _, a := range resp.Apps {
+				apps = append(apps, AccessibleApp{PackageName: a.PackageName, DisplayName: a.DisplayName})
+			}
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list apps: %w", err)
+	}
+	return apps, nil
+}
+
+// UploadSymbolFile attaches a mapping.txt or native symbols .zip to a version already on Play.
+func (c *GooglePlayClient) UploadSymbolFile(ctx context.Context, packageName string, versionCode int64, path string) (*androidpublisher.DeobfuscationFile, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("cannot read symbol file: %w", err)
+	}
+	var uploaded *androidpublisher.DeobfuscationFile
+	err := c.withEdit(ctx, packageName, true, func(editID string) error {
+		var err error
+		uploaded, err = c.uploadSymbols(ctx, packageName, editID, versionCode, path)
+		return err
+	})
+	return uploaded, err
+}
+
+// uploadSymbols uploads one symbol file inside an open edit. A .zip holds native symbols,
+// anything else is an R8/ProGuard mapping.
+func (c *GooglePlayClient) uploadSymbols(ctx context.Context, packageName, editID string, versionCode int64, path string) (*androidpublisher.DeobfuscationFile, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open symbol file: %w", err)
+	}
+	defer file.Close()
+
+	symbolType := "proguard"
+	if strings.EqualFold(filepath.Ext(path), ".zip") {
+		symbolType = "nativeCode"
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	resp, err := c.service.Edits.Deobfuscationfiles.Upload(packageName, editID, versionCode, symbolType).
+		Media(file, googleapi.ContentType("application/octet-stream")).
+		Context(ctx).
+		Do()
+	if err != nil {
+		return nil, fmt.Errorf("failed to upload %s symbols for version %d: %w", symbolType, versionCode, err)
+	}
+	return resp.DeobfuscationFile, nil
+}
+
+// UpdateAppDetails patches the contact details and default language. Empty fields are left unchanged.
+func (c *GooglePlayClient) UpdateAppDetails(ctx context.Context, packageName string, details *androidpublisher.AppDetails) (*androidpublisher.AppDetails, error) {
+	var updated *androidpublisher.AppDetails
+	err := c.withEdit(ctx, packageName, true, func(editID string) error {
+		var err error
+		updated, err = c.service.Edits.Details.Patch(packageName, editID, details).Context(ctx).Do()
+		if err != nil {
+			return fmt.Errorf("failed to update app details: %w", err)
+		}
+		return nil
+	})
+	return updated, err
+}
+
+// UpdateDataSafety replaces the whole data safety form with the answers in a Play Console CSV export.
+func (c *GooglePlayClient) UpdateDataSafety(ctx context.Context, packageName, csvPath string) error {
+	data, err := os.ReadFile(csvPath)
+	if err != nil {
+		return fmt.Errorf("failed to read data safety CSV: %w", err)
+	}
+	rows, err := csv.NewReader(bytes.NewReader(data)).ReadAll()
+	if err != nil {
+		return fmt.Errorf("%s is not a valid CSV: %w", csvPath, err)
+	}
+	if len(rows) < 2 {
+		return fmt.Errorf("%s has no answers", csvPath)
+	}
+	body := &androidpublisher.SafetyLabelsUpdateRequest{SafetyLabels: string(data)}
+	if _, err := c.service.Applications.DataSafety(packageName, body).Context(ctx).Do(); err != nil {
+		return fmt.Errorf("failed to update data safety form: %w", err)
+	}
+	return nil
+}
+
+// CreateTrack creates a closed testing track, the only type Play lets the API create.
+// Names like wear:qa or automotive:qa create a track for that form factor.
+func (c *GooglePlayClient) CreateTrack(ctx context.Context, packageName, track string) (*androidpublisher.Track, error) {
+	formFactor := "DEFAULT"
+	switch prefix, _, _ := strings.Cut(track, ":"); prefix {
+	case "wear":
+		formFactor = "WEAR"
+	case "automotive":
+		formFactor = "AUTOMOTIVE"
+	}
+	var created *androidpublisher.Track
+	err := c.withEdit(ctx, packageName, true, func(editID string) error {
+		var err error
+		body := &androidpublisher.TrackConfig{Track: track, Type: "CLOSED_TESTING", FormFactor: formFactor}
+		created, err = c.service.Edits.Tracks.Create(packageName, editID, body).Context(ctx).Do()
+		if err != nil {
+			return fmt.Errorf("failed to create track %s: %w", track, err)
+		}
+		return nil
+	})
+	return created, err
 }

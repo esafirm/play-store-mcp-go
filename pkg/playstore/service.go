@@ -150,6 +150,9 @@ func (s *Service) PromoteRelease(ctx context.Context, req PromoteRequest) (*Play
 // FormatDeployResult formats deployment results into human-readable markdown.
 func (s *Service) FormatDeployResult(res *PlayStoreDeploymentResult) string {
 	var b strings.Builder
+	if res.ValidateOnly {
+		return fmt.Sprintf("🧪 Validation Passed\n================================\nPackage Name: %s\nTrack: %s\nVersion Code: %d\n\n%s\n", res.PackageName, res.Track, res.VersionCode, res.Message)
+	}
 	if res.Success {
 		b.WriteString("🚀 App Deployment Successful\n")
 		b.WriteString("================================\n")
@@ -176,6 +179,9 @@ func (s *Service) FormatDeployResult(res *PlayStoreDeploymentResult) string {
 // FormatPromoteResult formats release promotion results into human-readable markdown.
 func (s *Service) FormatPromoteResult(res *PlayStoreDeploymentResult, fromTrack string) string {
 	var b strings.Builder
+	if res.ValidateOnly {
+		return fmt.Sprintf("🧪 Validation Passed\n================================\nPackage Name: %s\nTrack: %s\nVersion Code: %d\n\n%s\n", res.PackageName, res.Track, res.VersionCode, res.Message)
+	}
 	if res.Success {
 		b.WriteString("⬆️ Release Promotion Successful\n")
 		b.WriteString("============================\n")

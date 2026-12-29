@@ -189,6 +189,19 @@ func (c *GooglePlayClient) DeployApp(ctx context.Context, req DeployRequest) (*P
 	}
 	defer file.Close()
 
+	for _, path := range req.SymbolFiles {
+		if _, err := os.Stat(path); err != nil {
+			return &PlayStoreDeploymentResult{
+				Success:     false,
+				PackageName: req.PackageName,
+				Track:       req.Track,
+				VersionCode: req.VersionCode,
+				Message:     fmt.Sprintf("Cannot read symbol file: %s", err),
+				Error:       err,
+			}, nil
+		}
+	}
+
 	// 1. Create a new edit
 	edit, err := c.service.Edits.Insert(req.PackageName, nil).Context(ctx).Do()
 	if err != nil {
@@ -203,6 +216,14 @@ func (c *GooglePlayClient) DeployApp(ctx context.Context, req DeployRequest) (*P
 	}
 	editID := edit.Id
 	c.logger.Debug("Created edit", "editId", editID)
+
+	// Drop the edit unless it gets committed
+	committed := false
+	defer func() {
+		if !committed {
+			c.discardEdit(ctx, req.PackageName, editID)
+		}
+	}()
 
 	// 2. Upload binary (.aab or .apk) with extended timeout (up to 10 minutes)
 	uploadCtx, cancelUpload := context.WithTimeout(ctx, 10*time.Minute)
@@ -233,6 +254,20 @@ func (c *GooglePlayClient) DeployApp(ctx context.Context, req DeployRequest) (*P
 		}, nil
 	}
 	c.logger.Debug("Upload completed", "versionCode", req.VersionCode)
+
+	for _, path := range req.SymbolFiles {
+		if _, err := c.uploadSymbols(ctx, req.PackageName, editID, req.VersionCode, path); err != nil {
+			return &PlayStoreDeploymentResult{
+				Success:      false,
+				DeploymentID: editID,
+				PackageName:  req.PackageName,
+				Track:        req.Track,
+				VersionCode:  req.VersionCode,
+				Message:      err.Error(),
+				Error:        err,
+			}, nil
+		}
+	}
 
 	// 3. Prepare TrackRelease
 	release := &androidpublisher.TrackRelease{
@@ -274,33 +309,29 @@ func (c *GooglePlayClient) DeployApp(ctx context.Context, req DeployRequest) (*P
 		}, nil
 	}
 
-	// 5. Commit the edit
-	if _, err := c.service.Edits.Commit(req.PackageName, editID).Context(ctx).Do(); err != nil {
-		if strings.Contains(err.Error(), "changesNotSentForReview") {
-			c.logger.Info("Retrying commit with ChangesNotSentForReview=true", "packageName", req.PackageName, "editID", editID)
-			if _, retryErr := c.service.Edits.Commit(req.PackageName, editID).ChangesNotSentForReview(true).Context(ctx).Do(); retryErr != nil {
-				return &PlayStoreDeploymentResult{
-					Success:      false,
-					DeploymentID: editID,
-					PackageName:  req.PackageName,
-					Track:        req.Track,
-					VersionCode:  req.VersionCode,
-					Message:      fmt.Sprintf("Commit failed (retry with ChangesNotSentForReview): %s", retryErr),
-					Error:        retryErr,
-				}, nil
-			}
-		} else {
-			return &PlayStoreDeploymentResult{
-				Success:      false,
-				DeploymentID: editID,
-				PackageName:  req.PackageName,
-				Track:        req.Track,
-				VersionCode:  req.VersionCode,
-				Message:      fmt.Sprintf("Commit failed: %s", err),
-				Error:        err,
-			}, nil
-		}
+	// 5. Commit the edit, or only check it
+	if err := c.finishEdit(ctx, req.PackageName, editID, req.ValidateOnly); err != nil {
+		return &PlayStoreDeploymentResult{
+			Success:      false,
+			DeploymentID: editID,
+			PackageName:  req.PackageName,
+			Track:        req.Track,
+			VersionCode:  req.VersionCode,
+			Message:      err.Error(),
+			Error:        err,
+		}, nil
 	}
+	if req.ValidateOnly {
+		return &PlayStoreDeploymentResult{
+			Success:      true,
+			ValidateOnly: true,
+			PackageName:  req.PackageName,
+			Track:        req.Track,
+			VersionCode:  req.VersionCode,
+			Message:      fmt.Sprintf("Play accepts version %d on the %s track. Nothing was published", req.VersionCode, req.Track),
+		}, nil
+	}
+	committed = true
 
 	c.logger.Info("Successfully deployed app",
 		"packageName", req.PackageName,
@@ -342,6 +373,14 @@ func (c *GooglePlayClient) PromoteRelease(ctx context.Context, req PromoteReques
 		}, nil
 	}
 	editID := edit.Id
+
+	// Drop the edit unless it gets committed
+	committed := false
+	defer func() {
+		if !committed {
+			c.discardEdit(ctx, req.PackageName, editID)
+		}
+	}()
 
 	// 2. Fetch releases from source track
 	sourceTrackData, err := c.service.Edits.Tracks.Get(req.PackageName, editID, req.FromTrack).Context(ctx).Do()
@@ -407,33 +446,29 @@ func (c *GooglePlayClient) PromoteRelease(ctx context.Context, req PromoteReques
 		}, nil
 	}
 
-	// 4. Commit edit
-	if _, err := c.service.Edits.Commit(req.PackageName, editID).Context(ctx).Do(); err != nil {
-		if strings.Contains(err.Error(), "changesNotSentForReview") {
-			c.logger.Info("Retrying commit with ChangesNotSentForReview=true", "packageName", req.PackageName, "editID", editID)
-			if _, retryErr := c.service.Edits.Commit(req.PackageName, editID).ChangesNotSentForReview(true).Context(ctx).Do(); retryErr != nil {
-				return &PlayStoreDeploymentResult{
-					Success:      false,
-					DeploymentID: editID,
-					PackageName:  req.PackageName,
-					Track:        req.ToTrack,
-					VersionCode:  req.VersionCode,
-					Message:      fmt.Sprintf("Commit failed (retry with ChangesNotSentForReview): %s", retryErr),
-					Error:        retryErr,
-				}, nil
-			}
-		} else {
-			return &PlayStoreDeploymentResult{
-				Success:      false,
-				DeploymentID: editID,
-				PackageName:  req.PackageName,
-				Track:        req.ToTrack,
-				VersionCode:  req.VersionCode,
-				Message:      fmt.Sprintf("Commit failed: %s", err),
-				Error:        err,
-			}, nil
-		}
+	// 4. Commit the edit, or only check it
+	if err := c.finishEdit(ctx, req.PackageName, editID, req.ValidateOnly); err != nil {
+		return &PlayStoreDeploymentResult{
+			Success:      false,
+			DeploymentID: editID,
+			PackageName:  req.PackageName,
+			Track:        req.ToTrack,
+			VersionCode:  req.VersionCode,
+			Message:      err.Error(),
+			Error:        err,
+		}, nil
 	}
+	if req.ValidateOnly {
+		return &PlayStoreDeploymentResult{
+			Success:      true,
+			ValidateOnly: true,
+			PackageName:  req.PackageName,
+			Track:        req.ToTrack,
+			VersionCode:  req.VersionCode,
+			Message:      fmt.Sprintf("Play accepts version %d on the %s track. Nothing was published", req.VersionCode, req.ToTrack),
+		}, nil
+	}
+	committed = true
 
 	c.logger.Info("Successfully promoted release",
 		"packageName", req.PackageName,

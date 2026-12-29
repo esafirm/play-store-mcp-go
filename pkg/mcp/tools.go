@@ -12,20 +12,23 @@ import (
 
 // DeployAppInput defines the parameters for the deploy_app tool.
 type DeployAppInput struct {
-	PackageName       string  `json:"packageName" jsonschema:"Package name of the app (e.g. com.example.myapp)"`
-	Track             string  `json:"track,omitempty" jsonschema:"Release track: internal, alpha, beta, production"`
-	APKPath           string  `json:"apkPath" jsonschema:"Path to APK or AAB file"`
-	VersionCode       int64   `json:"versionCode" jsonschema:"Version code (must be higher than current)"`
-	ReleaseNotes      string  `json:"releaseNotes,omitempty" jsonschema:"Release notes for this version"`
-	RolloutPercentage float64 `json:"rolloutPercentage,omitempty" jsonschema:"Rollout percentage (0.0 to 1.0, default: 1.0 for full rollout)"`
+	PackageName       string   `json:"packageName" jsonschema:"Package name of the app (e.g. com.example.myapp)"`
+	Track             string   `json:"track,omitempty" jsonschema:"Release track: internal, alpha, beta, production"`
+	APKPath           string   `json:"apkPath" jsonschema:"Path to APK or AAB file"`
+	VersionCode       int64    `json:"versionCode" jsonschema:"Version code (must be higher than current)"`
+	ReleaseNotes      string   `json:"releaseNotes,omitempty" jsonschema:"Release notes for this version"`
+	RolloutPercentage float64  `json:"rolloutPercentage,omitempty" jsonschema:"Rollout percentage (0.0 to 1.0, default: 1.0 for full rollout)"`
+	SymbolFiles       []string `json:"symbolFiles,omitempty" jsonschema:"Absolute paths to an R8 mapping.txt and/or a native debug symbols .zip for this version. Not needed when the AAB already bundles them"`
+	ValidateOnly      bool     `json:"validateOnly,omitempty" jsonschema:"Upload and let Play check the release, then discard it. Nothing is published"`
 }
 
 // PromoteReleaseInput defines the parameters for the promote_release tool.
 type PromoteReleaseInput struct {
-	PackageName string `json:"packageName" jsonschema:"Package name of the app"`
-	FromTrack   string `json:"fromTrack,omitempty" jsonschema:"Source track (internal, alpha, beta)"`
-	ToTrack     string `json:"toTrack,omitempty" jsonschema:"Target track (alpha, beta, production)"`
-	VersionCode int64  `json:"versionCode" jsonschema:"Version code to promote"`
+	PackageName  string `json:"packageName" jsonschema:"Package name of the app"`
+	FromTrack    string `json:"fromTrack,omitempty" jsonschema:"Source track (internal, alpha, beta)"`
+	ToTrack      string `json:"toTrack,omitempty" jsonschema:"Target track (alpha, beta, production)"`
+	VersionCode  int64  `json:"versionCode" jsonschema:"Version code to promote"`
+	ValidateOnly bool   `json:"validateOnly,omitempty" jsonschema:"Let Play check the promotion, then discard it. Nothing is published"`
 }
 
 // GetReleasesInput defines the parameters for the get_releases tool.
@@ -74,6 +77,7 @@ func RegisterTools(server *mcp.Server, service *playstore.Service, defaultTrack 
 			"track", track,
 			"versionCode", input.VersionCode,
 			"rolloutPercentage", rollout,
+			"validateOnly", input.ValidateOnly,
 		)
 
 		result, err := service.DeployApp(ctx, playstore.DeployRequest{
@@ -83,6 +87,8 @@ func RegisterTools(server *mcp.Server, service *playstore.Service, defaultTrack 
 			VersionCode:       input.VersionCode,
 			ReleaseNotes:      input.ReleaseNotes,
 			RolloutPercentage: rollout,
+			SymbolFiles:       input.SymbolFiles,
+			ValidateOnly:      input.ValidateOnly,
 		})
 
 		if err != nil {
@@ -124,13 +130,15 @@ func RegisterTools(server *mcp.Server, service *playstore.Service, defaultTrack 
 			"fromTrack", fromTrack,
 			"toTrack", toTrack,
 			"versionCode", input.VersionCode,
+			"validateOnly", input.ValidateOnly,
 		)
 
 		result, err := service.PromoteRelease(ctx, playstore.PromoteRequest{
-			PackageName: input.PackageName,
-			FromTrack:   fromTrack,
-			ToTrack:     toTrack,
-			VersionCode: input.VersionCode,
+			PackageName:  input.PackageName,
+			FromTrack:    fromTrack,
+			ToTrack:      toTrack,
+			VersionCode:  input.VersionCode,
+			ValidateOnly: input.ValidateOnly,
 		})
 
 		if err != nil {

@@ -10,8 +10,8 @@ type PlayStoreConfig struct {
 // PlayStoreRelease represents a release on a Google Play Store track.
 type PlayStoreRelease struct {
 	PackageName       string `json:"packageName"`
-	Track             string `json:"track"`             // internal, alpha, beta, production
-	Status            string `json:"status"`            // completed, inProgress, draft, halted
+	Track             string `json:"track"`  // internal, alpha, beta, production
+	Status            string `json:"status"` // completed, inProgress, draft, halted
 	VersionCode       int64  `json:"versionCode"`
 	RolloutPercentage int    `json:"rolloutPercentage"` // 0 to 100
 	StartTime         int64  `json:"startTime"`
@@ -26,25 +26,29 @@ type PlayStoreDeploymentResult struct {
 	Track        string `json:"track"`
 	VersionCode  int64  `json:"versionCode"`
 	Message      string `json:"message"`
+	ValidateOnly bool   `json:"validateOnly,omitempty"` // Play checked the edit, nothing was published
 	Error        error  `json:"-"`
 }
 
 // DeployRequest contains parameters for deploying a new binary to a track.
 type DeployRequest struct {
-	PackageName       string  `json:"packageName"`
-	Track             string  `json:"track"`
-	APKPath           string  `json:"apkPath"`
-	VersionCode       int64   `json:"versionCode"`
-	ReleaseNotes      string  `json:"releaseNotes,omitempty"`
-	RolloutPercentage float64 `json:"rolloutPercentage,omitempty"` // 0.0 to 1.0 (default 1.0)
+	PackageName       string   `json:"packageName"`
+	Track             string   `json:"track"`
+	APKPath           string   `json:"apkPath"`
+	VersionCode       int64    `json:"versionCode"`
+	ReleaseNotes      string   `json:"releaseNotes,omitempty"`
+	RolloutPercentage float64  `json:"rolloutPercentage,omitempty"` // 0.0 to 1.0 (default 1.0)
+	SymbolFiles       []string `json:"symbolFiles,omitempty"`       // mapping.txt and/or native symbols .zip
+	ValidateOnly      bool     `json:"validateOnly,omitempty"`
 }
 
 // PromoteRequest contains parameters for promoting a release from one track to another.
 type PromoteRequest struct {
-	PackageName string `json:"packageName"`
-	FromTrack   string `json:"fromTrack"`
-	ToTrack     string `json:"toTrack"`
-	VersionCode int64  `json:"versionCode"`
+	PackageName  string `json:"packageName"`
+	FromTrack    string `json:"fromTrack"`
+	ToTrack      string `json:"toTrack"`
+	VersionCode  int64  `json:"versionCode"`
+	ValidateOnly bool   `json:"validateOnly,omitempty"`
 }
 
 // ReleasesSummary contains summary statistics for releases.

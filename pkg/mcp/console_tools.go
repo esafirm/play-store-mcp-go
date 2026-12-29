@@ -25,6 +25,7 @@ type UpdateRolloutInput struct {
 	VersionCode  int64   `json:"versionCode" jsonschema:"Version code of the release to change"`
 	Action       string  `json:"action" jsonschema:"set (change staged rollout fraction), halt, resume or complete (roll out to 100%)"`
 	UserFraction float64 `json:"userFraction,omitempty" jsonschema:"Rollout fraction between 0 and 1 exclusive (e.g. 0.2 for 20%). Required for set, optional for resume"`
+	ValidateOnly bool    `json:"validateOnly,omitempty" jsonschema:"Let Play check the change, then discard it. Nothing is published"`
 }
 
 type ReleaseNote struct {
@@ -117,6 +118,30 @@ type ListSubscriptionsInput struct {
 	ShowArchived bool   `json:"showArchived,omitempty" jsonschema:"Include archived subscriptions"`
 }
 
+type UploadSymbolFileInput struct {
+	PackageName string `json:"packageName" jsonschema:"Package name of the app"`
+	VersionCode int64  `json:"versionCode" jsonschema:"Version code already uploaded to Play"`
+	FilePath    string `json:"filePath" jsonschema:"Absolute path to an R8/ProGuard mapping.txt, or a .zip of native debug symbols"`
+}
+
+type UpdateAppDetailsInput struct {
+	PackageName     string `json:"packageName" jsonschema:"Package name of the app"`
+	ContactEmail    string `json:"contactEmail,omitempty" jsonschema:"Public support email"`
+	ContactPhone    string `json:"contactPhone,omitempty" jsonschema:"Public support phone number"`
+	ContactWebsite  string `json:"contactWebsite,omitempty" jsonschema:"Public website URL"`
+	DefaultLanguage string `json:"defaultLanguage,omitempty" jsonschema:"Default listing language, e.g. en-US"`
+}
+
+type UpdateDataSafetyInput struct {
+	PackageName string `json:"packageName" jsonschema:"Package name of the app"`
+	CSVPath     string `json:"csvPath" jsonschema:"Absolute path to a filled-in data safety CSV, in the format Play Console exports"`
+}
+
+type CreateTrackInput struct {
+	PackageName string `json:"packageName" jsonschema:"Package name of the app"`
+	Track       string `json:"track" jsonschema:"Name of the new closed testing track. Prefix with wear: or automotive: for those form factors"`
+}
+
 func readOnly() *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{ReadOnlyHint: true}
 }
@@ -200,14 +225,19 @@ func RegisterConsoleTools(server *mcp.Server, client playstore.ConsoleClient, lo
 		if track == "" {
 			track = "production"
 		}
-		logger.Info("Tool update_rollout called", "packageName", in.PackageName, "track", track, "versionCode", in.VersionCode, "action", in.Action, "userFraction", in.UserFraction)
-		return jsonResult(client.UpdateRollout(ctx, playstore.RolloutRequest{
+		logger.Info("Tool update_rollout called", "packageName", in.PackageName, "track", track, "versionCode", in.VersionCode, "action", in.Action, "userFraction", in.UserFraction, "validateOnly", in.ValidateOnly)
+		updated, err := client.UpdateRollout(ctx, playstore.RolloutRequest{
 			PackageName:  in.PackageName,
 			Track:        track,
 			VersionCode:  in.VersionCode,
 			Action:       strings.ToLower(strings.TrimSpace(in.Action)),
 			UserFraction: in.UserFraction,
-		}))
+			ValidateOnly: in.ValidateOnly,
+		})
+		if in.ValidateOnly {
+			return jsonResult(map[string]any{"validateOnly": true, "message": "Play accepts this change. Nothing was published", "wouldBecome": updated}, err)
+		}
+		return jsonResult(updated, err)
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -454,5 +484,75 @@ func RegisterConsoleTools(server *mcp.Server, client playstore.ConsoleClient, lo
 		return jsonResult(client.ListOneTimeProducts(ctx, in.PackageName))
 	})
 
-	logger.Info("Play Console tools registered", "count", 15)
+	// App setup
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "list_apps",
+		Description: "List every app the service account can access, with package name and title. An app missing here is either not in Play Console yet or not shared with the service account",
+		Annotations: readOnly(),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		return jsonResult(client.ListApps(ctx))
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "upload_symbol_file",
+		Description: "Attach an R8/ProGuard mapping.txt or native debug symbols .zip to a version already on Play, so crash and ANR stack traces are readable. Commits to Play immediately",
+		Annotations: writes(),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in UploadSymbolFileInput) (*mcp.CallToolResult, any, error) {
+		if r := missing(map[string]string{"packageName": in.PackageName, "filePath": in.FilePath}); r != nil {
+			return r, nil, nil
+		}
+		if in.VersionCode <= 0 {
+			return errorResult("versionCode required"), nil, nil
+		}
+		logger.Info("Tool upload_symbol_file called", "packageName", in.PackageName, "versionCode", in.VersionCode)
+		return jsonResult(client.UploadSymbolFile(ctx, in.PackageName, in.VersionCode, in.FilePath))
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "update_app_details",
+		Description: "Update the public contact email, phone, website or default language of an app. Empty fields stay unchanged. Commits to Play immediately and may go to review",
+		Annotations: writes(),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in UpdateAppDetailsInput) (*mcp.CallToolResult, any, error) {
+		if r := missing(map[string]string{"packageName": in.PackageName}); r != nil {
+			return r, nil, nil
+		}
+		if in.ContactEmail == "" && in.ContactPhone == "" && in.ContactWebsite == "" && in.DefaultLanguage == "" {
+			return errorResult("nothing to update: give contactEmail, contactPhone, contactWebsite or defaultLanguage"), nil, nil
+		}
+		logger.Info("Tool update_app_details called", "packageName", in.PackageName)
+		return jsonResult(client.UpdateAppDetails(ctx, in.PackageName, &androidpublisher.AppDetails{
+			ContactEmail:    in.ContactEmail,
+			ContactPhone:    in.ContactPhone,
+			ContactWebsite:  in.ContactWebsite,
+			DefaultLanguage: in.DefaultLanguage,
+		}))
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "update_data_safety",
+		Description: "Replace the app's whole data safety form with the answers in a CSV. This is a public declaration made in the developer's name, so have the user approve the answers first. Submits to Play immediately",
+		Annotations: writes(),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in UpdateDataSafetyInput) (*mcp.CallToolResult, any, error) {
+		if r := missing(map[string]string{"packageName": in.PackageName, "csvPath": in.CSVPath}); r != nil {
+			return r, nil, nil
+		}
+		logger.Info("Tool update_data_safety called", "packageName", in.PackageName)
+		err := client.UpdateDataSafety(ctx, in.PackageName, in.CSVPath)
+		return jsonResult(map[string]string{"packageName": in.PackageName, "message": "Data safety form submitted"}, err)
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "create_track",
+		Description: "Create a closed testing track. Add testers with set_testers afterwards. Commits to Play immediately",
+		Annotations: writes(),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in CreateTrackInput) (*mcp.CallToolResult, any, error) {
+		if r := missing(map[string]string{"packageName": in.PackageName, "track": in.Track}); r != nil {
+			return r, nil, nil
+		}
+		logger.Info("Tool create_track called", "packageName", in.PackageName, "track", in.Track)
+		return jsonResult(client.CreateTrack(ctx, in.PackageName, strings.TrimSpace(in.Track)))
+	})
+
+	logger.Info("Play Console tools registered", "count", 20)
 }

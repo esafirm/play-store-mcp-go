@@ -23,6 +23,8 @@ Deploys a new version of an application to the Play Store.
 - `versionCode` (integer, required): Version code (must be higher than current).
 - `releaseNotes` (string, optional): Release notes for this version.
 - `rolloutPercentage` (number, optional): Rollout percentage (`0.0` to `1.0`, default: `1.0` for 100% full rollout).
+- `symbolFiles` (string array, optional): Paths to an R8 `mapping.txt` and/or a native debug symbols `.zip`. Not needed when the AAB already bundles them.
+- `validateOnly` (boolean, optional): Upload and let Play check the release, then discard it. Nothing is published.
 
 ### 2. `promote_release`
 Promotes an existing release from one track to another (e.g. from internal testing to alpha/production).
@@ -32,6 +34,7 @@ Promotes an existing release from one track to another (e.g. from internal testi
 - `fromTrack` (string, optional): Source track (`internal`, `alpha`, `beta`, default: `internal`).
 - `toTrack` (string, optional): Target track (`alpha`, `beta`, `production`, default: `alpha`).
 - `versionCode` (integer, required): Version code to promote.
+- `validateOnly` (boolean, optional): Let Play check the promotion, then discard it.
 
 ### 3. `get_releases`
 Gets the current status and deployment summary of app releases for a specific package.
@@ -56,7 +59,7 @@ Tools marked ✏️ commit to Play right away. Store listing changes can go to r
 
 **Releases & rollout**
 - `list_tracks`: every track with version codes, status, rollout fraction, release notes and country targeting.
-- ✏️ `update_rollout`: `action` is `set` (needs `userFraction`, e.g. `0.2`), `halt`, `resume` or `complete`. `track` defaults to `production`.
+- ✏️ `update_rollout`: `action` is `set` (needs `userFraction`, e.g. `0.2`), `halt`, `resume` or `complete`. `track` defaults to `production`. `validateOnly` checks the change without publishing it.
 - ✏️ `update_release_notes`: replace notes for the languages you pass. Other languages are kept.
 - `get_testers` / ✏️ `set_testers`: Google Groups allowed to test a track. `set_testers` replaces the whole list.
 
@@ -72,6 +75,15 @@ Tools marked ✏️ commit to Play right away. Store listing changes can go to r
 - `get_store_listings`: contact details, default language and localized title and descriptions.
 - ✏️ `update_store_listing`: patch title (30), short description (80), full description (4000) or video for one language.
 - `list_listing_images` / ✏️ `upload_listing_image`: screenshots, icon, feature graphic and TV banner. `replaceExisting` clears that image type first.
+
+**App setup**
+- `list_apps`: every app the service account can access.
+- ✏️ `upload_symbol_file`: attach an R8 `mapping.txt` or a native debug symbols `.zip` to a version already on Play.
+- ✏️ `update_app_details`: contact email, phone, website and default language. Empty fields are kept.
+- ✏️ `update_data_safety`: replace the whole data safety form with a CSV in the format Play Console exports. Review the answers first, they are a public declaration.
+- ✏️ `create_track`: create a closed testing track. Use a `wear:` or `automotive:` prefix for those form factors.
+
+Play has no API for creating a public app, content rating, target audience, ads declaration or privacy policy. Those stay in Play Console.
 
 **Monetization (read-only)**
 - `list_subscriptions`: subscriptions with base plans, offers and regional prices.
