@@ -17,18 +17,19 @@ type DeployAppInput struct {
 	APKPath           string   `json:"apkPath" jsonschema:"Path to APK or AAB file"`
 	VersionCode       int64    `json:"versionCode" jsonschema:"Version code (must be higher than current)"`
 	ReleaseNotes      string   `json:"releaseNotes,omitempty" jsonschema:"Release notes for this version"`
-	RolloutPercentage float64  `json:"rolloutPercentage,omitempty" jsonschema:"Rollout percentage (0.0 to 1.0, default: 1.0 for full rollout)"`
 	SymbolFiles       []string `json:"symbolFiles,omitempty" jsonschema:"Absolute paths to an R8 mapping.txt and/or a native debug symbols .zip for this version. Not needed when the AAB already bundles them"`
 	ValidateOnly      bool     `json:"validateOnly,omitempty" jsonschema:"Upload and let Play check the release, then discard it. Nothing is published"`
+	RolloutPercentage *float64 `json:"rolloutPercentage,omitempty" jsonschema:"Fraction of users, above 0 and up to 1: 0.1 is 10%, 1 is everyone. Required for production, otherwise 1"`
 }
 
 // PromoteReleaseInput defines the parameters for the promote_release tool.
 type PromoteReleaseInput struct {
-	PackageName  string `json:"packageName" jsonschema:"Package name of the app"`
-	FromTrack    string `json:"fromTrack,omitempty" jsonschema:"Source track (internal, alpha, beta)"`
-	ToTrack      string `json:"toTrack,omitempty" jsonschema:"Target track (alpha, beta, production)"`
-	VersionCode  int64  `json:"versionCode" jsonschema:"Version code to promote"`
-	ValidateOnly bool   `json:"validateOnly,omitempty" jsonschema:"Let Play check the promotion, then discard it. Nothing is published"`
+	PackageName       string   `json:"packageName" jsonschema:"Package name of the app"`
+	FromTrack         string   `json:"fromTrack,omitempty" jsonschema:"Source track (internal, alpha, beta)"`
+	ToTrack           string   `json:"toTrack,omitempty" jsonschema:"Target track (alpha, beta, production)"`
+	VersionCode       int64    `json:"versionCode" jsonschema:"Version code to promote"`
+	RolloutPercentage *float64 `json:"rolloutPercentage,omitempty" jsonschema:"Fraction of users, above 0 and up to 1: 0.1 is 10%, 1 is everyone. Required for production, otherwise 1"`
+	ValidateOnly      bool     `json:"validateOnly,omitempty" jsonschema:"Let Play check the promotion, then discard it. Nothing is published"`
 }
 
 // GetReleasesInput defines the parameters for the get_releases tool.
@@ -61,34 +62,22 @@ func RegisterTools(server *mcp.Server, service *playstore.Service, defaultTrack 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "deploy_app",
 		Description: "Deploy a new version of an app to Play Store",
+		Annotations: writes(),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, input DeployAppInput) (*mcp.CallToolResult, any, error) {
 		track := strings.TrimSpace(input.Track)
 		if track == "" {
 			track = defaultTrack
 		}
 
-		rollout := input.RolloutPercentage
-		if rollout <= 0.0 || rollout > 1.0 {
-			rollout = 1.0
-		}
-
-		logger.Info("Tool deploy_app called",
-			"packageName", input.PackageName,
-			"track", track,
-			"versionCode", input.VersionCode,
-			"rolloutPercentage", rollout,
-			"validateOnly", input.ValidateOnly,
-		)
-
 		result, err := service.DeployApp(ctx, playstore.DeployRequest{
-			PackageName:       input.PackageName,
-			Track:             track,
-			APKPath:           input.APKPath,
-			VersionCode:       input.VersionCode,
-			ReleaseNotes:      input.ReleaseNotes,
-			RolloutPercentage: rollout,
-			SymbolFiles:       input.SymbolFiles,
-			ValidateOnly:      input.ValidateOnly,
+			PackageName:  input.PackageName,
+			Track:        track,
+			APKPath:      input.APKPath,
+			VersionCode:  input.VersionCode,
+			ReleaseNotes: input.ReleaseNotes,
+			Rollout:      input.RolloutPercentage,
+			SymbolFiles:  input.SymbolFiles,
+			ValidateOnly: input.ValidateOnly,
 		})
 
 		if err != nil {
@@ -115,6 +104,7 @@ func RegisterTools(server *mcp.Server, service *playstore.Service, defaultTrack 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "promote_release",
 		Description: "Promote a release from one track to another (e.g., alpha to beta)",
+		Annotations: writes(),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, input PromoteReleaseInput) (*mcp.CallToolResult, any, error) {
 		fromTrack := strings.TrimSpace(input.FromTrack)
 		if fromTrack == "" {
@@ -138,6 +128,7 @@ func RegisterTools(server *mcp.Server, service *playstore.Service, defaultTrack 
 			FromTrack:    fromTrack,
 			ToTrack:      toTrack,
 			VersionCode:  input.VersionCode,
+			Rollout:      input.RolloutPercentage,
 			ValidateOnly: input.ValidateOnly,
 		})
 
@@ -164,7 +155,8 @@ func RegisterTools(server *mcp.Server, service *playstore.Service, defaultTrack 
 	// 3. get_releases
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "get_releases",
-		Description: "Get current status of app releases and deployments for a specific package",
+		Description: "List an app's releases on the production, beta, alpha and internal tracks: version codes and review status, without rollout percentages",
+		Annotations: readOnly(),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, input GetReleasesInput) (*mcp.CallToolResult, any, error) {
 		pkg := strings.TrimSpace(input.PackageName)
 		if pkg == "" {
@@ -199,6 +191,7 @@ func RegisterTools(server *mcp.Server, service *playstore.Service, defaultTrack 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "get_anrs",
 		Description: "Get top Application Not Responding (ANR) error issues for a specific package from Android Vitals / Google Play Console",
+		Annotations: readOnly(),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, input GetANRsInput) (*mcp.CallToolResult, any, error) {
 		pkg := strings.TrimSpace(input.PackageName)
 		if pkg == "" {

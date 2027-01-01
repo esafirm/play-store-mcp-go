@@ -26,37 +26,28 @@ func NewService(client Client, logger *slog.Logger) *Service {
 	}
 }
 
-// GetReleases fetches releases and returns a pretty-printed JSON string summary.
-func (s *Service) GetReleases(ctx context.Context, packageName string) (string, error) {
+// DefaultTracks are the tracks every app has.
+var DefaultTracks = []string{"production", "beta", "alpha", "internal"}
+
+// GetReleases returns the releases on the given tracks, or on DefaultTracks, as JSON. It only reads.
+func (s *Service) GetReleases(ctx context.Context, packageName string, tracks ...string) (string, error) {
 	if strings.TrimSpace(packageName) == "" {
 		return "", fmt.Errorf("packageName is required")
 	}
-
-	s.logger.Debug("Fetching releases for package", "packageName", packageName)
-
-	releases, err := s.client.GetReleases(ctx, packageName)
-	if err != nil {
-		return "", fmt.Errorf("failed to get releases: %w", err)
+	if len(tracks) == 0 {
+		tracks = DefaultTracks
 	}
 
-	activeCount := 0
-	completedCount := 0
-	for _, r := range releases {
-		switch r.Status {
-		case "inProgress":
-			activeCount++
-		case "completed":
-			completedCount++
-		}
+	releases, err := s.client.GetReleases(ctx, packageName, tracks)
+	if err != nil {
+		return "", fmt.Errorf("failed to get releases: %w", err)
 	}
 
 	response := ReleasesResponse{
 		PackageName: packageName,
 		Releases:    releases,
 		Summary: ReleasesSummary{
-			TotalReleases:     len(releases),
-			ActiveReleases:    activeCount,
-			CompletedReleases: completedCount,
+			TotalReleases: len(releases),
 		},
 		LastUpdate: time.Now().UTC().Format(time.RFC3339),
 	}
@@ -127,22 +118,35 @@ func (s *Service) GetANRs(ctx context.Context, req GetANRsRequest) (string, erro
 
 // DeployApp executes application deployment via the underlying client.
 func (s *Service) DeployApp(ctx context.Context, req DeployRequest) (*PlayStoreDeploymentResult, error) {
+	rollout, err := CheckRollout(req.Track, req.Rollout)
+	if err != nil {
+		return nil, err
+	}
+	req.Rollout = &rollout
+
 	s.logger.Info("Deploying app",
 		"packageName", req.PackageName,
 		"track", req.Track,
 		"versionCode", req.VersionCode,
-		"rolloutPercentage", req.RolloutPercentage,
+		"rollout", rollout,
 	)
 	return s.client.DeployApp(ctx, req)
 }
 
 // PromoteRelease executes release promotion via the underlying client.
 func (s *Service) PromoteRelease(ctx context.Context, req PromoteRequest) (*PlayStoreDeploymentResult, error) {
+	rollout, err := CheckRollout(req.ToTrack, req.Rollout)
+	if err != nil {
+		return nil, err
+	}
+	req.Rollout = &rollout
+
 	s.logger.Info("Promoting release",
 		"packageName", req.PackageName,
 		"fromTrack", req.FromTrack,
 		"toTrack", req.ToTrack,
 		"versionCode", req.VersionCode,
+		"rollout", rollout,
 	)
 	return s.client.PromoteRelease(ctx, req)
 }

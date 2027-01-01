@@ -19,7 +19,7 @@ import (
 
 // Client defines the interface for interacting with the Google Play Console API.
 type Client interface {
-	GetReleases(ctx context.Context, packageName string) ([]PlayStoreRelease, error)
+	GetReleases(ctx context.Context, packageName string, tracks []string) ([]PlayStoreRelease, error)
 	DeployApp(ctx context.Context, req DeployRequest) (*PlayStoreDeploymentResult, error)
 	PromoteRelease(ctx context.Context, req PromoteRequest) (*PlayStoreDeploymentResult, error)
 	GetANRs(ctx context.Context, req GetANRsRequest) ([]PlayStoreANRIssue, error)
@@ -84,85 +84,54 @@ func NewGooglePlayClient(ctx context.Context, config PlayStoreConfig, logger *sl
 	}, nil
 }
 
-// GetReleases retrieves all track releases for a specific package name.
-func (c *GooglePlayClient) GetReleases(ctx context.Context, packageName string) ([]PlayStoreRelease, error) {
-	c.editMu.Lock()
-	defer c.editMu.Unlock()
-	c.logger.Debug("Fetching releases for package", "packageName", packageName)
-
-	edit, err := c.service.Edits.Insert(packageName, nil).Context(ctx).Do()
-	if err != nil {
-		return nil, fmt.Errorf("failed to insert edit for %s: %w", packageName, err)
-	}
-	editID := edit.Id
-
-	// Ensure the read edit is always cleaned up
-	defer func() {
-		if delErr := c.service.Edits.Delete(packageName, editID).Context(ctx).Do(); delErr != nil {
-			c.logger.Warn("Failed to delete read edit", "editId", editID, "error", delErr)
+// GetReleases lists the releases on the given tracks. It only reads, but Google leaves out how far a
+// release has rolled out.
+func (c *GooglePlayClient) GetReleases(ctx context.Context, packageName string, tracks []string) ([]PlayStoreRelease, error) {
+	releases := []PlayStoreRelease{}
+	for _, track := range tracks {
+		parent := fmt.Sprintf("applications/%s/tracks/%s", packageName, track)
+		resp, err := c.service.Applications.Tracks.Releases.List(parent).Context(ctx).Do()
+		if err != nil && strings.Contains(err.Error(), "quota exceeded") {
+			return nil, fmt.Errorf("Google allows few of these requests, one per track, and they are used up for now. Wait, or use list_tracks, which can cancel an upload in progress: %w", err)
 		}
-	}()
-
-	tracksResponse, err := c.service.Edits.Tracks.List(packageName, editID).Context(ctx).Do()
-	if err != nil {
-		return nil, fmt.Errorf("failed to list tracks for %s: %w", packageName, err)
-	}
-
-	now := time.Now().UnixMilli()
-	var releases []PlayStoreRelease
-
-	for _, track := range tracksResponse.Tracks {
-		trackName := track.Track
-		if trackName == "" {
-			trackName = "unknown"
+		if err != nil {
+			return nil, fmt.Errorf("failed to list %s releases for %s: %w", track, packageName, err)
 		}
-
-		for _, release := range track.Releases {
-			var versionCode int64
-			if len(release.VersionCodes) > 0 {
-				versionCode = release.VersionCodes[0]
+		for _, r := range resp.Releases {
+			codes := []int64{}
+			for _, a := range r.ActiveArtifacts {
+				codes = append(codes, a.VersionCode)
 			}
-
-			rolloutPercentage := int(release.UserFraction * 100)
-			if rolloutPercentage == 0 && release.Status == "completed" {
-				rolloutPercentage = 100
-			}
-
-			var completedTime *int64
-			if release.Status == "completed" {
-				completedTime = &now
-			}
-
-			status := release.Status
-			if status == "" {
-				status = "unknown"
-			}
-
 			releases = append(releases, PlayStoreRelease{
-				PackageName:       packageName,
-				Track:             trackName,
-				Status:            status,
-				VersionCode:       versionCode,
-				RolloutPercentage: rolloutPercentage,
-				StartTime:         now,
-				CompletedTime:     completedTime,
+				PackageName:  packageName,
+				Track:        track,
+				Name:         r.ReleaseName,
+				Status:       strings.ToLower(strings.TrimPrefix(r.ReleaseLifecycleState, "RELEASE_LIFECYCLE_STATE_")),
+				VersionCodes: codes,
 			})
 		}
 	}
-
 	return releases, nil
+}
+
+// setRollout makes r a full release, or a staged one when rollout is below 1.
+func setRollout(r *androidpublisher.TrackRelease, rollout float64) {
+	if rollout < 1 {
+		r.Status = "inProgress"
+		r.UserFraction = rollout
+	} else {
+		r.Status = "completed"
+	}
 }
 
 // DeployApp uploads a binary (APK or AAB), updates the track, and commits the edit.
 func (c *GooglePlayClient) DeployApp(ctx context.Context, req DeployRequest) (*PlayStoreDeploymentResult, error) {
 	c.editMu.Lock()
 	defer c.editMu.Unlock()
-	c.logger.Info("Deploying app",
-		"packageName", req.PackageName,
-		"track", req.Track,
-		"versionCode", req.VersionCode,
-		"rolloutPercentage", req.RolloutPercentage,
-	)
+	rollout, err := CheckRollout(req.Track, req.Rollout)
+	if err != nil {
+		return nil, err
+	}
 
 	// Verify binary file exists
 	if _, err := os.Stat(req.APKPath); os.IsNotExist(err) {
@@ -229,17 +198,23 @@ func (c *GooglePlayClient) DeployApp(ctx context.Context, req DeployRequest) (*P
 	uploadCtx, cancelUpload := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancelUpload()
 
-	isAAB := strings.HasSuffix(strings.ToLower(req.APKPath), ".aab")
-	if isAAB {
-		_, err = c.service.Edits.Bundles.Upload(req.PackageName, editID).
-			Context(uploadCtx).
-			Media(file, googleapi.ContentType("application/octet-stream")).
-			Do()
+	var uploaded int64
+	if strings.HasSuffix(strings.ToLower(req.APKPath), ".aab") {
+		var bundle *androidpublisher.Bundle
+		if bundle, err = c.service.Edits.Bundles.Upload(req.PackageName, editID).Context(uploadCtx).
+			Media(file, googleapi.ContentType("application/octet-stream")).Do(); err == nil {
+			uploaded = bundle.VersionCode
+		}
 	} else {
-		_, err = c.service.Edits.Apks.Upload(req.PackageName, editID).
-			Context(uploadCtx).
-			Media(file, googleapi.ContentType("application/vnd.android.package-archive")).
-			Do()
+		var apk *androidpublisher.Apk
+		if apk, err = c.service.Edits.Apks.Upload(req.PackageName, editID).Context(uploadCtx).
+			Media(file, googleapi.ContentType("application/vnd.android.package-archive")).Do(); err == nil {
+			uploaded = apk.VersionCode
+		}
+	}
+	// Otherwise the track would get whichever older build has the requested version code.
+	if err == nil && uploaded != req.VersionCode {
+		err = fmt.Errorf("the file has version code %d, not %d. Nothing was released", uploaded, req.VersionCode)
 	}
 
 	if err != nil {
@@ -275,12 +250,7 @@ func (c *GooglePlayClient) DeployApp(ctx context.Context, req DeployRequest) (*P
 		VersionCodes: []int64{req.VersionCode},
 	}
 
-	if req.RolloutPercentage > 0 && req.RolloutPercentage < 1.0 {
-		release.Status = "inProgress"
-		release.UserFraction = req.RolloutPercentage
-	} else {
-		release.Status = "completed"
-	}
+	setRollout(release, rollout)
 
 	if strings.TrimSpace(req.ReleaseNotes) != "" {
 		release.ReleaseNotes = []*androidpublisher.LocalizedText{
@@ -353,12 +323,10 @@ func (c *GooglePlayClient) DeployApp(ctx context.Context, req DeployRequest) (*P
 func (c *GooglePlayClient) PromoteRelease(ctx context.Context, req PromoteRequest) (*PlayStoreDeploymentResult, error) {
 	c.editMu.Lock()
 	defer c.editMu.Unlock()
-	c.logger.Info("Promoting release",
-		"packageName", req.PackageName,
-		"versionCode", req.VersionCode,
-		"fromTrack", req.FromTrack,
-		"toTrack", req.ToTrack,
-	)
+	rollout, err := CheckRollout(req.ToTrack, req.Rollout)
+	if err != nil {
+		return nil, err
+	}
 
 	// 1. Create a new edit
 	edit, err := c.service.Edits.Insert(req.PackageName, nil).Context(ctx).Do()
@@ -425,9 +393,9 @@ func (c *GooglePlayClient) PromoteRelease(ctx context.Context, req PromoteReques
 	newRelease := &androidpublisher.TrackRelease{
 		Name:         sourceRelease.Name,
 		VersionCodes: sourceRelease.VersionCodes,
-		Status:       "completed",
 		ReleaseNotes: sourceRelease.ReleaseNotes,
 	}
+	setRollout(newRelease, rollout)
 
 	targetTrack := &androidpublisher.Track{
 		Track:    req.ToTrack,

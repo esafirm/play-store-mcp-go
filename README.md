@@ -22,9 +22,9 @@ Deploys a new version of an application to the Play Store.
 - `apkPath` (string, required): Path to local APK or AAB file.
 - `versionCode` (integer, required): Version code (must be higher than current).
 - `releaseNotes` (string, optional): Release notes for this version.
-- `rolloutPercentage` (number, optional): Rollout percentage (`0.0` to `1.0`, default: `1.0` for 100% full rollout).
 - `symbolFiles` (string array, optional): Paths to an R8 `mapping.txt` and/or a native debug symbols `.zip`. Not needed when the AAB already bundles them.
 - `validateOnly` (boolean, optional): Upload and let Play check the release, then discard it. Nothing is published.
+- `rolloutPercentage` (number): Fraction of users, above `0` and up to `1`: `0.1` is 10%, `1` is everyone. Required for production, otherwise `1`. Anything else is refused.
 
 ### 2. `promote_release`
 Promotes an existing release from one track to another (e.g. from internal testing to alpha/production).
@@ -35,9 +35,10 @@ Promotes an existing release from one track to another (e.g. from internal testi
 - `toTrack` (string, optional): Target track (`alpha`, `beta`, `production`, default: `alpha`).
 - `versionCode` (integer, required): Version code to promote.
 - `validateOnly` (boolean, optional): Let Play check the promotion, then discard it.
+- `rolloutPercentage` (number): Same as for `deploy_app`.
 
 ### 3. `get_releases`
-Gets the current status and deployment summary of app releases for a specific package.
+Lists the releases on the production, beta, alpha and internal tracks, with version codes and review status. It only reads, and Google leaves out rollout percentages there. `list_tracks` has them. Google allows only a few of these requests, and each track takes one.
 
 **Parameters:**
 - `packageName` (string, required): App package name (e.g., `com.example.myapp`).
@@ -88,6 +89,23 @@ Play has no API for creating a public app, content rating, target audience, ads 
 **Monetization (read-only)**
 - `list_subscriptions`: subscriptions with base plans, offers and regional prices.
 - `list_one_time_products`: in-app products with purchase options and prices.
+
+---
+
+## Command Line
+
+The same program runs single commands, for scripts and for agents without MCP:
+
+```bash
+play-store-mcp cli releases --app com.example.myapp
+play-store-mcp cli anrs --app com.example.myapp --limit 10 --actionable
+play-store-mcp cli promote --app com.example.myapp --from beta --to production --version 42 --rollout 10
+play-store-mcp cli help
+```
+
+Here `--rollout` is a percentage, so `10` is a tenth of users. Every other tool works too, with dashes instead of underscores:
+`play-store-mcp cli list-reviews --app com.example.myapp --max-stars 2`. `cli help` lists them and marks the ones that open
+a draft edit: Google then cancels any edit the same account has open, such as an upload in CI.
 
 ---
 
@@ -148,6 +166,7 @@ Add this server to your MCP client configuration (e.g., `claude_desktop_config.j
 |---|---|---|---|
 | `PLAY_STORE_SERVICE_ACCOUNT_KEY_PATH` | Absolute path to the service account JSON key file | **Yes** | — |
 | `PLAY_STORE_DEFAULT_TRACK` | Default release track for deployments | No | `internal` |
+| `PLAY_STORE_DEFAULT_PACKAGE` | App for commands that only read when `--app` is left out | No | — |
 | `PLAY_STORE_APPLICATION_NAME` | Custom application identifier sent to Google API | No | `Play Store MCP Server` |
 | `LOG_LEVEL` | Log verbosity (`info` or `debug`) written to stderr | No | `info` |
 

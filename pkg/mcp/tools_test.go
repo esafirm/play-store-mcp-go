@@ -18,21 +18,19 @@ type mockClient struct {
 	failANRs    bool
 }
 
-func (m *mockClient) GetReleases(ctx context.Context, packageName string) ([]playstore.PlayStoreRelease, error) {
+func (m *mockClient) GetReleases(ctx context.Context, packageName string, tracks []string) ([]playstore.PlayStoreRelease, error) {
 	return []playstore.PlayStoreRelease{
 		{
-			PackageName:       packageName,
-			Track:             "internal",
-			Status:            "completed",
-			VersionCode:       100,
-			RolloutPercentage: 100,
+			PackageName:  packageName,
+			Track:        "internal",
+			Status:       "completed",
+			VersionCodes: []int64{100},
 		},
 		{
-			PackageName:       packageName,
-			Track:             "alpha",
-			Status:            "inProgress",
-			VersionCode:       101,
-			RolloutPercentage: 25,
+			PackageName:  packageName,
+			Track:        "alpha",
+			Status:       "inProgress",
+			VersionCodes: []int64{101},
 		},
 	}, nil
 }

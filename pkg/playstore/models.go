@@ -9,13 +9,12 @@ type PlayStoreConfig struct {
 
 // PlayStoreRelease represents a release on a Google Play Store track.
 type PlayStoreRelease struct {
-	PackageName       string `json:"packageName"`
-	Track             string `json:"track"`  // internal, alpha, beta, production
-	Status            string `json:"status"` // completed, inProgress, draft, halted
-	VersionCode       int64  `json:"versionCode"`
-	RolloutPercentage int    `json:"rolloutPercentage"` // 0 to 100
-	StartTime         int64  `json:"startTime"`
-	CompletedTime     *int64 `json:"completedTime,omitempty"`
+	PackageName string `json:"packageName"`
+	Track       string `json:"track"` // internal, alpha, beta, production or a custom track
+	Name        string `json:"name,omitempty"`
+	// Status is the review state, such as published, in_review or draft.
+	Status       string  `json:"status"`
+	VersionCodes []int64 `json:"versionCodes"`
 }
 
 // PlayStoreDeploymentResult represents the result of a deployment or promotion operation.
@@ -32,30 +31,29 @@ type PlayStoreDeploymentResult struct {
 
 // DeployRequest contains parameters for deploying a new binary to a track.
 type DeployRequest struct {
-	PackageName       string   `json:"packageName"`
-	Track             string   `json:"track"`
-	APKPath           string   `json:"apkPath"`
-	VersionCode       int64    `json:"versionCode"`
-	ReleaseNotes      string   `json:"releaseNotes,omitempty"`
-	RolloutPercentage float64  `json:"rolloutPercentage,omitempty"` // 0.0 to 1.0 (default 1.0)
-	SymbolFiles       []string `json:"symbolFiles,omitempty"`       // mapping.txt and/or native symbols .zip
-	ValidateOnly      bool     `json:"validateOnly,omitempty"`
+	PackageName  string   `json:"packageName"`
+	Track        string   `json:"track"`
+	APKPath      string   `json:"apkPath"`
+	VersionCode  int64    `json:"versionCode"`
+	ReleaseNotes string   `json:"releaseNotes,omitempty"`
+	Rollout      *float64 `json:"rollout,omitempty"`     // see CheckRollout
+	SymbolFiles  []string `json:"symbolFiles,omitempty"` // mapping.txt and/or native symbols .zip
+	ValidateOnly bool     `json:"validateOnly,omitempty"`
 }
 
 // PromoteRequest contains parameters for promoting a release from one track to another.
 type PromoteRequest struct {
-	PackageName  string `json:"packageName"`
-	FromTrack    string `json:"fromTrack"`
-	ToTrack      string `json:"toTrack"`
-	VersionCode  int64  `json:"versionCode"`
-	ValidateOnly bool   `json:"validateOnly,omitempty"`
+	PackageName  string   `json:"packageName"`
+	FromTrack    string   `json:"fromTrack"`
+	ToTrack      string   `json:"toTrack"`
+	VersionCode  int64    `json:"versionCode"`
+	Rollout      *float64 `json:"rollout,omitempty"` // see CheckRollout
+	ValidateOnly bool     `json:"validateOnly,omitempty"`
 }
 
 // ReleasesSummary contains summary statistics for releases.
 type ReleasesSummary struct {
-	TotalReleases     int `json:"totalReleases"`
-	ActiveReleases    int `json:"activeReleases"`
-	CompletedReleases int `json:"completedReleases"`
+	TotalReleases int `json:"totalReleases"`
 }
 
 // ReleasesResponse is the formatted JSON response returned by the get_releases tool.

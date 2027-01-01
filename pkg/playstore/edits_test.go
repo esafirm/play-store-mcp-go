@@ -46,6 +46,12 @@ func newFakePlay(t *testing.T) (*fakePlay, *GooglePlayClient) {
 		switch {
 		case key == "POST "+editPath:
 			io.WriteString(w, `{"id":"e1"}`)
+		case strings.HasSuffix(r.URL.Path, "/bundles"), strings.HasSuffix(r.URL.Path, "/apks"):
+			io.WriteString(w, `{"versionCode":7}`)
+		case strings.HasSuffix(r.URL.Path, "/tracks/production/releases"):
+			io.WriteString(w, `{"releases":[{"releaseName":"1.2","releaseLifecycleState":"RELEASE_LIFECYCLE_STATE_PUBLISHED","activeArtifacts":[{"versionCode":12},{"versionCode":13}]}]}`)
+		case strings.HasSuffix(r.URL.Path, "/releases"):
+			io.WriteString(w, `{}`)
 		case r.Method == "GET" && strings.Contains(r.URL.Path, "/tracks/"):
 			io.WriteString(w, `{"track":"production","releases":[{"versionCodes":["7"],"status":"inProgress","userFraction":0.1}]}`)
 		case strings.Contains(r.URL.Path, "/deobfuscationFiles/"):

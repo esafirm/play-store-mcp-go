@@ -9,17 +9,17 @@ import (
 )
 
 type mockClient struct {
-	releases       []PlayStoreRelease
-	releasesErr    error
-	deployResult   *PlayStoreDeploymentResult
-	deployErr      error
-	promoteResult  *PlayStoreDeploymentResult
-	promoteErr     error
-	anrs           []PlayStoreANRIssue
-	anrsErr        error
+	releases      []PlayStoreRelease
+	releasesErr   error
+	deployResult  *PlayStoreDeploymentResult
+	deployErr     error
+	promoteResult *PlayStoreDeploymentResult
+	promoteErr    error
+	anrs          []PlayStoreANRIssue
+	anrsErr       error
 }
 
-func (m *mockClient) GetReleases(ctx context.Context, packageName string) ([]PlayStoreRelease, error) {
+func (m *mockClient) GetReleases(ctx context.Context, packageName string, tracks []string) ([]PlayStoreRelease, error) {
 	if m.releasesErr != nil {
 		return nil, m.releasesErr
 	}
@@ -51,18 +51,16 @@ func TestGetReleasesSuccess(t *testing.T) {
 	mock := &mockClient{
 		releases: []PlayStoreRelease{
 			{
-				PackageName:       "com.example.app",
-				Track:             "internal",
-				Status:            "completed",
-				VersionCode:       10,
-				RolloutPercentage: 100,
+				PackageName:  "com.example.app",
+				Track:        "internal",
+				Status:       "completed",
+				VersionCodes: []int64{10},
 			},
 			{
-				PackageName:       "com.example.app",
-				Track:             "beta",
-				Status:            "inProgress",
-				VersionCode:       11,
-				RolloutPercentage: 50,
+				PackageName:  "com.example.app",
+				Track:        "beta",
+				Status:       "inProgress",
+				VersionCodes: []int64{11},
 			},
 		},
 	}
@@ -83,12 +81,6 @@ func TestGetReleasesSuccess(t *testing.T) {
 	}
 	if resp.Summary.TotalReleases != 2 {
 		t.Errorf("expected 2 total releases, got %d", resp.Summary.TotalReleases)
-	}
-	if resp.Summary.ActiveReleases != 1 {
-		t.Errorf("expected 1 active release, got %d", resp.Summary.ActiveReleases)
-	}
-	if resp.Summary.CompletedReleases != 1 {
-		t.Errorf("expected 1 completed release, got %d", resp.Summary.CompletedReleases)
 	}
 }
 
@@ -188,12 +180,12 @@ func TestFormatDeployResultSuccess(t *testing.T) {
 func TestFormatDeployResultFailure(t *testing.T) {
 	service := NewService(&mockClient{}, nil)
 	res := &PlayStoreDeploymentResult{
-		Success:      false,
-		PackageName:  "com.example.app",
-		Track:        "internal",
-		VersionCode:  42,
-		Message:      "Upload failed",
-		Error:        errors.New("invalid apk signature"),
+		Success:     false,
+		PackageName: "com.example.app",
+		Track:       "internal",
+		VersionCode: 42,
+		Message:     "Upload failed",
+		Error:       errors.New("invalid apk signature"),
 	}
 
 	output := service.FormatDeployResult(res)

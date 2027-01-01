@@ -21,23 +21,13 @@ const (
 	serverVersion = "1.0.0"
 )
 
-func run(ctx context.Context, getenv func(string) string, errWriter io.Writer) error {
-	logLevel := slog.LevelInfo
-	if strings.EqualFold(getenv("LOG_LEVEL"), "debug") {
-		logLevel = slog.LevelDebug
-	}
-
-	logger := slog.New(slog.NewTextHandler(errWriter, &slog.HandlerOptions{
-		Level: logLevel,
-	}))
-
-	logger.Info("Starting Play Store MCP Server (Go)...", "version", serverVersion)
-
+// connect reads the settings and signs in to Google Play.
+func connect(ctx context.Context, getenv func(string) string, errWriter io.Writer, logger *slog.Logger) (*playstore.Service, *playstore.GooglePlayClient, string, error) {
 	keyPath := getenv("PLAY_STORE_SERVICE_ACCOUNT_KEY_PATH")
 	if keyPath == "" {
 		logger.Error("PLAY_STORE_SERVICE_ACCOUNT_KEY_PATH environment variable is required")
 		fmt.Fprintln(errWriter, "Error: PLAY_STORE_SERVICE_ACCOUNT_KEY_PATH environment variable is required")
-		return errors.New("PLAY_STORE_SERVICE_ACCOUNT_KEY_PATH is required")
+		return nil, nil, "", errors.New("PLAY_STORE_SERVICE_ACCOUNT_KEY_PATH is required")
 	}
 
 	defaultTrack := getenv("PLAY_STORE_DEFAULT_TRACK")
@@ -66,11 +56,28 @@ func run(ctx context.Context, getenv func(string) string, errWriter io.Writer) e
 	client, err := playstore.NewGooglePlayClient(ctx, config, logger)
 	if err != nil {
 		logger.Error("Failed to initialize Google Play client", "error", err)
-		return fmt.Errorf("failed to initialize client: %w", err)
+		return nil, nil, "", fmt.Errorf("failed to initialize client: %w", err)
 	}
 
-	// Initialize Play Store service and MCP server
-	service := playstore.NewService(client, logger)
+	return playstore.NewService(client, logger), client, defaultTrack, nil
+}
+
+func newLogger(getenv func(string) string, errWriter io.Writer, level slog.Level) *slog.Logger {
+	if strings.EqualFold(getenv("LOG_LEVEL"), "debug") {
+		level = slog.LevelDebug
+	}
+	return slog.New(slog.NewTextHandler(errWriter, &slog.HandlerOptions{Level: level}))
+}
+
+// run serves MCP over stdin and stdout.
+func run(ctx context.Context, getenv func(string) string, errWriter io.Writer) error {
+	logger := newLogger(getenv, errWriter, slog.LevelInfo)
+	logger.Info("Starting Play Store MCP Server (Go)...", "version", serverVersion)
+
+	service, client, defaultTrack, err := connect(ctx, getenv, errWriter, logger)
+	if err != nil {
+		return err
+	}
 	server := playmcp.NewServer(service, playmcp.ServerConfig{
 		Name:         serverName,
 		Version:      serverVersion,
@@ -93,6 +100,21 @@ func run(ctx context.Context, getenv func(string) string, errWriter io.Writer) e
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if len(os.Args) > 1 && os.Args[1] == "cli" {
+		err := runCLI(ctx, os.Args[2:], os.Getenv, os.Stdout, func() (*playstore.Service, playstore.ConsoleClient, error) {
+			service, client, _, err := connect(ctx, os.Getenv, io.Discard, newLogger(os.Getenv, os.Stderr, slog.LevelError+1))
+			return service, client, err
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "play-store:", err)
+			if errors.As(err, new(usageError)) {
+				os.Exit(2)
+			}
+			os.Exit(1)
+		}
+		return
+	}
 
 	if err := run(ctx, os.Getenv, os.Stderr); err != nil {
 		os.Exit(1)
